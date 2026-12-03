@@ -16,12 +16,14 @@ Keep the folder structure as it is. `index.html` loads the other files by their 
 | `index.html` | The page | yes |
 | `css/style.css` | Styles | yes |
 | `js/app.js` | All of the tool's code | yes |
+| `js/nm-water-methods.js` | The rules shared by all the NM water apps (API address, chemistry corrections, standards). Same file in every app; don't edit it here | yes |
 | `data/aquifers.js` | NMBGMR aquifer polygons (simplified to about 50 m) | yes |
 | `data/ccr.js` | Consumer Confidence Report values, 2024 and 2025, community systems | yes |
 | `data/dww-ids.js` | Drinking Water Watch page numbers for each public water system | yes |
 | `data/lead-copper.js` | Lead and copper 90th percentiles for every monitoring period, 875 systems, from Drinking Water Watch | yes |
+| `data/wq-corrected.json` | The API's well chemistry with this explorer's corrections (nitrate as N, non-detects as 0, water type from same-date ions). Hydrograph, Drought, WeaverAPI and the Geology Explorer read it from this site, so every app shows the same exceedances. Rebuilt by the workflow on every run, or by `python tools/build_corrected_wq.py` | yes |
 | `data/wqp-params.js` | Every Water Quality Portal parameter with New Mexico water results (2,195 names), with its parameter group and site and result counts; used by the parameter searches | yes |
-| `tools/` | `build_wqp_params.py` rebuilds `data/wqp-params.js`; `build_usgs_samples.py` builds the USGS samples snapshot (below); `check_wqp_names.py` checks that every WQP parameter name the explorer asks for still exists; `build_folder.py` makes this folder from the single-file version of the explorer | no |
+| `tools/` | `build_corrected_wq.py` rebuilds `data/wq-corrected.json` (with `nm_water_methods.py`, the shared rules); `build_wqp_params.py` rebuilds `data/wqp-params.js`; `build_usgs_samples.py` builds the USGS samples snapshot (below); `check_wqp_names.py` checks that every WQP parameter name the explorer asks for still exists; `build_folder.py` makes this folder from the single-file version of the explorer | no |
 | `workflows/pages.yml` | Publishes the site with GitHub Actions and updates the USGS samples snapshot (below). On GitHub it must be at `.github/workflows/pages.yml` (see the setup steps) | yes, moved |
 | `data/usgs-samples.js`, `data/usgs-samples-manifest.json` | USGS samples since March 11, 2024. Made by the workflow on GitHub, not kept in this folder | made on GitHub |
 | `ccr-pipeline/` | Scripts that download and read the CCR PDFs and rebuild `data/ccr.js` | no |
@@ -33,7 +35,7 @@ The data files are scripts rather than `.json` so the page also works when opene
 
 Everything else is fetched when you use the tool, and kept in the browser for 24 hours:
 
-- **Weaver API** (NM Unified Water Data API, `weaver-api.newmexicowaterdata.org`): wells and their chemistry.
+- **Weaver API** (NM Unified Water Data API, `weaver-api.newmexicowaterdata.org`; the old Cloud Run address is tried if it fails): wells and their chemistry.
 - **Ocotillo API** (NMBGMR's own database, `ocotillo-api.newmexicowaterdata.org/ogcapi`): construction details and the latest trace-element and isotope results for NMBGMR wells, fetched when a well's popup opens.
 - **Water Quality Portal** (USGS and EPA): sites and results.
 - **NMED**: drinking water sources and ten other layers.
@@ -90,6 +92,7 @@ The export uses the area selected in the Area tab, or all of New Mexico if none 
 
 ## Updating the built-in data
 
+- **Corrected chemistry for the other apps** (`data/wq-corrected.json`): the workflow rebuilds it on every run. By hand: `python tools/build_corrected_wq.py` (about 30 seconds), then upload `data/wq-corrected.json`. The "Standard exceedances" and "Water type" map layers read it too.
 - **CCR values** (once a year, after the new reports are posted): run the scripts in `ccr-pipeline/` in order: `fetch_ccr.py`, `parse_ccr.py`, `verify_ccr.py`, then `embed_ccr.py parsed.json ../data/ccr.js`. Drinking Water Watch blocks automated downloads from cloud servers, so run the fetch from your own computer.
 - **Lead and copper history** (once a year): in the browser, open any Drinking Water Watch page, then for each system read `PBCUSampleSummaryResults.jsp?tinwsys_is_number=<id>&tinwsys_st_code=NM` (ids are in `data/dww-ids.js`). Keep the 90% and AL rows and write them to `data/lead-copper.js` as `{gen, s:{PWS:[[CU|PB, begin, end, samples, p90, unit, last sample, number over action level], ...]}}`. It takes about 15 minutes.
 - **Before uploading**: `python tools/check_wqp_names.py .` checks every WQP parameter name the explorer asks for against WQP's current list. WQP rejects a whole request if it contains one name it doesn't know, and it renames or retires names now and then. In November 2026 four names had gone stale, which broke "Add WQP chemistry" and the gross alpha export.

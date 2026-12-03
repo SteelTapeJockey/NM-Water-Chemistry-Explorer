@@ -499,7 +499,7 @@ var WQPCore = (function(){
     'Arsenic':'arsenic', 'Uranium':'uranium', 'Fluoride':'fluoride',
     'Nitrate':'nitrate', 'Inorganic nitrogen (nitrate and nitrite)':'nitrate',
     'Inorganic nitrogen (nitrate and nitrite) ***retired***use Nitrate + Nitrite':'nitrate', 'Nitrate + Nitrite':'nitrate',   // WQP rejects a request with any name it doesn't know, so only names in its list
-    'Total dissolved solids':'tds', 'Dissolved solids':'tds',
+    'Total dissolved solids':'tds',   // WQP retired 'Dissolved solids' (HTTP 400 since late Nov 2026)
     'Sulfate':'sulfate', 'Chloride':'chloride', 'Calcium':'calcium', 'Magnesium':'magnesium',
     'Sodium':'sodium', 'Potassium':'potassium', 'Bicarbonate':'bicarbonate', 'Carbonate':'carbonate',
     'Alkalinity':'alk', 'Alkalinity, total':'alk'
@@ -634,6 +634,7 @@ var WQPCore = (function(){
 })();
 if(typeof module !== 'undefined') module.exports = WQPCore;
 </script>
+<script src="js/nm-water-methods.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

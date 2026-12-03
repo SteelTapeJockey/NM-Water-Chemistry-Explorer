@@ -32,7 +32,7 @@ const API_BASE = 'https://weaver-api.newmexicowaterdata.org';
 const API_PAGE = 10000;
 const CACHE_KEY = 'wq-summaries-v3', CACHE_TTL = 24*3600*1000;
 // Weaver API's nitrate for NMBGMR is NMBGMR's "Nitrate (as N)" x 4.427 (as NO3) with unit mg/L; the explorer works in nitrate as N
-const WEAVER_NO3_PER_N = 4.427;
+const WEAVER_NO3_PER_N = NMW.NO3_PER_N;   // 4.427
 const sleep = ms => new Promise(r=>setTimeout(r, ms));
 async function apiFetch(url, tries){
   tries = tries || 4; let lastErr;
@@ -46,7 +46,12 @@ async function apiFetch(url, tries){
   }
   throw lastErr || new Error('API unavailable');
 }
-async function apiJson(path, params){ const r = await apiFetch(API_BASE + path + '?' + new URLSearchParams(params)); return r.json(); }
+// the Weaver address first, the old Cloud Run address if it fails (shared rule: nm-water-methods.js)
+async function apiJson(path, params){
+  const q = '?' + new URLSearchParams(params); let err = null;
+  for(const b of NMW.API_BASES){ try{ const r = await apiFetch(b + path + q, b === NMW.API_BASES[0] ? 4 : 2); return await r.json(); }catch(e){ err = e; } }
+  throw err;
+}
 async function apiPool(tasks, n, onDone){
   let next = 0, done = 0; const res = new Array(tasks.length);
   async function worker(){ while(next < tasks.length){ const k = next++; res[k] = await tasks[k](); done++; if(onDone) onDone(done, tasks.length); } }
@@ -123,7 +128,7 @@ async function loadFromApi(){
         if(!w){ w = {k, source:p.source, id:String(p.id), name:p.name || String(p.id), lng:+c[0], lat:+c[1], elev:c[2] != null && +c[2] > 0 ? +c[2] : null, depth:p.well_depth != null ? +p.well_depth : null, usgs:p.usgs_site_id || '', a:{}}; wells.set(k, w); }
         if(w.depth == null && p.well_depth != null) w.depth = +p.well_depth;
         if(!w.usgs && p.usgs_site_id) w.usgs = p.usgs_site_id;
-        const u = p.latest_units, nf = a.key === 'nitrate' && p.source === 'NMBGMR' ? 1/WEAVER_NO3_PER_N : 1, mg = x => { const v = toMg(x, u); return v == null ? null : v*nf; };
+        const u = p.latest_units, nf = a.key === 'nitrate' && p.source === 'NMBGMR' ? 1/WEAVER_NO3_PER_N : 1, mg = x => { const v = toMg(x, u); return v == null ? null : nf === 1 ? v : NMW.no3ToN(v); };
         w.a[a.key] = {n:p.nrecords != null ? +p.nrecords : null, min:mg(p.min), max:mg(p.max), mean:mg(p.mean), last:mg(p.latest_value), d1:p.earliest_date || null, d2:p.latest_date || null};
       }
       st[a.key] = 'done';
@@ -143,7 +148,7 @@ async function loadFromApi(){
       for(const f of feats){
         const p = f.properties || {}, d = p.date_measured; let v = +p.parameter_value;
         if(!d || p.parameter_value == null || p.parameter_value === '' || !isFinite(v)) continue;
-        if(a.key === 'nitrate' && Math.abs(+p.conversion_factor - WEAVER_NO3_PER_N) < 0.01) v /= +p.conversion_factor;
+        if(a.key === 'nitrate' && Math.abs(+p.conversion_factor - WEAVER_NO3_PER_N) < 0.01) v = +(v / +p.conversion_factor).toPrecision(6);
         const nd = /^(&lt;|<)$/.test(String(p.qualifier || '').trim());
         let L = by.get(String(p.id)); if(!L) by.set(String(p.id), L = []);
         L.push({d, v:nd ? 0 : v, nd});
@@ -267,10 +272,10 @@ const facColor = f => FACIES_COLORS[f] || '#8d968a';
 
 /* API indicator layers (loaded only when picked) */
 const API_LAYERS = {
-  mcl:{label:'MCL exceedances', coll:'nm_mcl_exceedance', props:'any_exceedance,exceedance_count', val:p=>p.any_exceedance==null ? null : (!p.any_exceedance ? 'no exceedance' : (p.exceedance_count>=3 ? '3+ exceedances' : p.exceedance_count + (p.exceedance_count===1 ? ' exceedance' : ' exceedances')))},
+  mcl:{label:'Standard exceedances (MCL or secondary, latest values)', coll:'nm_mcl_exceedance', props:'any_exceedance,exceedance_count', val:p=>p.any_exceedance==null ? null : (!p.any_exceedance ? 'no exceedance' : (p.exceedance_count>=3 ? '3+ exceedances' : p.exceedance_count + (p.exceedance_count===1 ? ' exceedance' : ' exceedances')))},
   tds:{label:'TDS class', coll:'nm_tds_summary', props:'tds_class', val:p=>p.tds_class},
   hard:{label:'Hardness class', coll:'nm_hardness', props:'hardness_class', val:p=>p.hardness_class},
-  type:{label:'Water type (API)', coll:'nm_water_type', props:'water_type', val:p=>p.water_type},
+  type:{label:'Water type (same-date ions)', coll:'nm_water_type', props:'water_type', val:p=>p.water_type},
   sar:{label:'Sodium adsorption ratio', coll:'nm_sar', props:'sar_class', val:p=>p.sar_class},
   wqi:{label:'Water quality index (CCME)', coll:'nm_wqi', props:'wqi_class', val:p=>p.wqi_class}
 };
@@ -283,7 +288,13 @@ async function loadApiLayer(id){
   if(apiLayers[id] && apiLayers[id].promise) return apiLayers[id].promise;
   const spec = API_LAYERS[id];
   const promise = (async()=>{
-    const feats = await apiFeatures(spec.coll, {properties:'source,id,' + spec.props});
+    // the corrected copy built by tools/build_corrected_wq.py (nitrate as N, non-detects 0, same-date ions) replaces the API's
+    // own tables where it has them; if it can't be read, the API's rows are used with the nitrate fix applied
+    let feats = null;
+    if(NMW.WQ_CORRECTED_COLLECTIONS.includes(spec.coll)){
+      try{ feats = NMW.correctedFeatures(await NMW.loadCorrectedWQ('data/wq-corrected.json'), spec.coll); }catch(e){ console.warn('corrected chemistry', e); }
+    }
+    if(!feats) feats = (await apiFeatures(spec.coll, {properties:'source,id,' + spec.props})).map(f => ({properties: NMW.fixApiProperties(spec.coll, f.properties || {})}));
     const m = new Map(), counts = new Map();
     for(const f of feats){ const p = f.properties; const c = spec.val(p); if(c == null || c === '') continue; const cs = String(c); m.set(p.source + ':' + p.id, cs); counts.set(cs, (counts.get(cs)||0)+1); }
     const order = [...counts.keys()].sort((a,b)=>{ const ia = API_ORDER.indexOf(a.toLowerCase()), ib = API_ORDER.indexOf(b.toLowerCase()); if(ia>=0 && ib>=0) return ia-ib; if(ia>=0) return -1; if(ib>=0) return 1; return counts.get(b)-counts.get(a); });
@@ -1070,7 +1081,7 @@ async function fetchSeries(w, key){
   for(;;){
     const j = await apiJson('/collections/nm_' + key + '_timeseries/items', {f:'json', limit:API_PAGE, offset, skipGeometry:'true', source:w.source, id:w.id});
     for(const f of (j.features||[])){ const p = f.properties; const pv = parseVal(p.parameter_value, p.parameter_units, p.source_parameter_units); const d = p.date_measured || (p.datetime || '').slice(0,10); if(!d) continue;
-      if(pv && pv.v != null && key === 'nitrate' && Math.abs(+p.conversion_factor - WEAVER_NO3_PER_N) < 0.01) pv.v /= +p.conversion_factor;
+      if(pv && pv.v != null && key === 'nitrate' && Math.abs(+p.conversion_factor - WEAVER_NO3_PER_N) < 0.01) pv.v = +(pv.v / +p.conversion_factor).toPrecision(6);
       if(pv && /^(&lt;|<)$/.test(String(p.qualifier || '').trim())) pv.nd = true;   // NMBGMR marks non-detects in the qualifier, not the value
       out.push({d, raw:p.parameter_value, v:pv ? pv.v : null, nd:pv ? pv.nd : false, units:p.parameter_units, srcUnits:p.source_parameter_units, qual:p.qualifier, appr:p.approval_status_normalized}); }
     if(!j.features || j.features.length < API_PAGE) break; offset += API_PAGE;
