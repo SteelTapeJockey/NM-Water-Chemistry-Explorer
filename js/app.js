@@ -752,13 +752,20 @@ function areaClick(e){
 /* ==================================================================== */
 /* 8. Sidebar controls                                                  */
 /* ==================================================================== */
-document.querySelectorAll('.tab-btn').forEach(b=>b.addEventListener('click', ()=>{
-  const side = b.closest('aside');
-  side.querySelectorAll('.tab-btn').forEach(x=>{ x.classList.toggle('active', x === b); x.setAttribute('aria-selected', x === b); });
-  side.querySelectorAll('.tabpanel').forEach(p=>p.classList.toggle('active', p.id === 'tab-' + b.dataset.tab));
-  if(b.dataset.tab === 'systems') dwEnsure();
-  if(b.dataset.tab === 'wqp') wqpOpen();
-}));
+// Tab rows: left = Area | Filters | Sources (Sources has one sub-tab per data source); right = Data & charts | Export.
+// Each row and its panels share a data-group, so a row only switches its own panels.
+function showTab(tab){
+  const b = document.querySelector('.tab-btn[data-tab="' + tab + '"]'); if(!b) return;
+  const bar = b.closest('.tabs'), g = bar.dataset.group;
+  bar.querySelectorAll('.tab-btn').forEach(x=>{ x.classList.toggle('active', x === b); x.setAttribute('aria-selected', x === b); });
+  document.querySelectorAll('.tabpanel[data-group="' + g + '"]').forEach(p=>p.classList.toggle('active', p.id === 'tab-' + tab));
+  if(tab === 'sources'){ const s = document.querySelector('.tabs[data-group="src"] .tab-btn.active'); if(s) tab = s.dataset.tab; }
+  if(tab === 'systems') dwEnsure();
+  if(tab === 'wqp') wqpOpen();
+  if(tab === 'data') setTimeout(renderDrawer, 0);
+}
+document.querySelectorAll('.tab-btn').forEach(b=>b.addEventListener('click', ()=>showTab(b.dataset.tab)));
+const drawerHidden = () => !$('tab-data').classList.contains('active');
 function renderAnalyteList(){
   // counts use wells passing the base filters (source, depth, CBE) within the area
   const base = WELLS.filter(w=>passBase(w) && inArea(w));
@@ -819,7 +826,6 @@ $('colorby-select').addEventListener('change', async e=>{
 $('an-clear').onclick = ()=>{
   state.noAnalyte = true; ls.set('wq-analyte', 'none');
   state.conc = {min:null, max:null}; $('conc-min').value = ''; $('conc-max').value = '';
-  if(!$('drawer').classList.contains('collapsed')) toggleDrawer();
   if(popup) map.closePopup(popup);
   update();
 };
@@ -878,8 +884,7 @@ document.querySelectorAll('#drawer-tabs button').forEach(b=>b.addEventListener('
   state.dtab = b.dataset.dtab;
   document.querySelectorAll('#drawer-tabs button').forEach(x=>x.classList.toggle('active', x === b));
   document.querySelectorAll('.dpane').forEach(p=>p.classList.toggle('active', p.id === 'pane-' + state.dtab));
-  if($('drawer').classList.contains('collapsed')) toggleDrawer();
-  renderDrawer();
+  if(drawerHidden()) showTab('data'); else renderDrawer();
 }));
 function quant(sorted, p){ if(!sorted.length) return null; const i = (sorted.length-1)*p, lo = Math.floor(i), hi = Math.ceil(i); return sorted[lo] + (sorted[hi]-sorted[lo])*(i-lo); }
 function renderSummary(){
@@ -895,7 +900,7 @@ function renderSummary(){
   $('sum-table').innerHTML = `<thead><tr><th>Analyte (${UNIT})</th><th>Wells</th><th>Median</th><th>90th pct</th><th>Max</th><th>Standard</th><th>Wells above</th></tr></thead><tbody>` +
     out.map(r=>{
       const pct = r.n && r.over != null ? 100*r.over/r.n : null;
-      return `<tr class="click${r.a.key === state.analyte && !state.noAnalyte ? ' cur' : ''}" data-an="${r.a.key}"><td><span class="anm">${r.a.sym}</span> <span style="color:var(--muted);font-family:var(--font-ui)">${esc(r.a.name)}</span></td><td>${r.n.toLocaleString()}</td><td>${fmt(r.med)}</td><td>${fmt(r.p90)}</td><td>${fmt(r.max)}</td><td>${r.s != null ? fmt(r.s) : '–'}</td><td>${pct != null ? r.over.toLocaleString() + ' · ' + pct.toFixed(pct < 10 ? 1 : 0) + '%' + (r.over ? '<span class="bar" style="width:' + Math.max(2, 46*pct/maxPct) + 'px"></span>' : '<span class="bar" style="width:0"></span>') : '–'}</td></tr>`;
+      return `<tr class="click${r.a.key === state.analyte && !state.noAnalyte ? ' cur' : ''}" data-an="${r.a.key}"><td><span class="anm" title="${esc(r.a.name)}">${r.a.sym}</span> <span class="anfull" style="color:var(--muted);font-family:var(--font-ui)">${esc(r.a.name)}</span></td><td>${r.n.toLocaleString()}</td><td>${fmt(r.med)}</td><td>${fmt(r.p90)}</td><td>${fmt(r.max)}</td><td>${r.s != null ? fmt(r.s) : '–'}</td><td>${pct != null ? r.over.toLocaleString() + ' · ' + pct.toFixed(pct < 10 ? 1 : 0) + '%' + (r.over ? '<span class="bar" style="width:' + Math.max(2, 46*pct/maxPct) + 'px"></span>' : '<span class="bar" style="width:0"></span>') : '–'}</td></tr>`;
     }).join('') + '</tbody>';
   renderHist();
 }
@@ -942,7 +947,8 @@ function piperGeom(W, H){
   const m = 28, top = 18;
   const GR = 0.22;   // gap between the triangles as a fraction of the side
   const s = Math.max(60, Math.min((W - 2*m)/(2 + GR), (H - top - 36)/(SQ3 + GR*SQ3/2)));
-  const g = GR*s, totalW = 2*s + g, ox = (W - totalW)/2, oy = H - 30;
+  // centred in the box when it is taller than the diagram needs (the right-hand panel is tall and narrow)
+  const g = GR*s, totalW = 2*s + g, ox = (W - totalW)/2, used = s*(SQ3 + GR*SQ3/2), oy = H - 30 - Math.max(0, (H - top - 36 - used)/2);
   return {s, g, ox, oy};
 }
 function piperPts(G, p){ // p: {ca,mg,nak,alk,cl,so4} in % → canvas coords
@@ -1049,13 +1055,13 @@ function renderDrawer(){
   if(state.noAnalyte){
     $('drawer-title').textContent = 'No analyte selected';
     $('drawer-sub').textContent = (state.area ? state.area.name : 'Statewide') + ' · ' + SCOPE.length.toLocaleString() + ' wells · pick an analyte for its distribution';
-    if($('drawer').classList.contains('collapsed')) return;
+    if(drawerHidden()) return;
     if(state.dtab === 'summary') renderSummary(); else if(state.dtab === 'piper') drawPiper(); else renderWells();
     return;
   }
   $('drawer-title').textContent = a.name;
   $('drawer-sub').textContent = (state.area ? state.area.name : 'Statewide') + ' · ' + SCOPE.filter(w=>w.a[state.analyte]).length.toLocaleString() + ' wells with ' + a.name.toLowerCase() + (state.basis !== 'latest' ? ' · ' + state.basis + ' values' : '');
-  if($('drawer').classList.contains('collapsed')) return;
+  if(drawerHidden()) return;
   if(state.dtab === 'summary') renderSummary();
   else if(state.dtab === 'piper') drawPiper();
   else renderWells();
@@ -1191,28 +1197,22 @@ $('help-toggle').onclick = ()=>{
 };
 $('help-close').onclick = ()=>closeModal('help-modal');
 $('help-modal').addEventListener('click', e=>{ if(e.target.id === 'help-modal') closeModal('help-modal'); });
-function toggleDrawer(){ const c = $('drawer').classList.toggle('collapsed'); $('drawer-toggle').textContent = c ? '▴' : '▾'; setTimeout(()=>{ map.invalidateSize(); if(!c) renderDrawer(); }, 30); }
-$('drawer-toggle').onclick = toggleDrawer;
-(function(){ // drawer + sidebar resize
-  const dr = $('drawer'); let sy = 0, sh = 0, on = false;
-  $('drawer-resize').addEventListener('pointerdown', e=>{ if(dr.classList.contains('collapsed')) return; on = true; sy = e.clientY; sh = dr.offsetHeight; e.target.setPointerCapture(e.pointerId); });
-  $('drawer-resize').addEventListener('pointermove', e=>{ if(!on) return; dr.style.height = Math.max(160, Math.min(window.innerHeight - 160, sh + sy - e.clientY)) + 'px'; });
-  $('drawer-resize').addEventListener('pointerup', ()=>{ if(!on) return; on = false; map.invalidateSize(); renderDrawer(); });
+(function(){ // left and right panel resize
   // left and right drawers: drag the inner edge; widths are remembered
-  function sideResize(panelId, handleId, dir, min, key){
+  function sideResize(panelId, handleId, dir, min, key, maxW){
     const sb = $(panelId), h = $(handleId); let sx = 0, sw = 0, on = false;
-    const max = () => Math.max(min, Math.min(620, window.innerWidth - 420));
+    const max = () => Math.max(min, Math.min(maxW, window.innerWidth - 420));
     const saved = +ls.get(key); if(saved) sb.style.width = Math.max(min, Math.min(max(), saved)) + 'px';
     h.addEventListener('pointerdown', e=>{ on = true; sx = e.clientX; sw = sb.offsetWidth; h.classList.add('on'); h.setPointerCapture(e.pointerId); });
     h.addEventListener('pointermove', e=>{ if(!on) return; sb.style.width = Math.max(min, Math.min(max(), sw + dir*(e.clientX - sx))) + 'px'; map.invalidateSize({pan:false}); });
-    const end = ()=>{ if(!on) return; on = false; h.classList.remove('on'); ls.set(key, sb.offsetWidth); map.invalidateSize(); };
+    const end = ()=>{ if(!on) return; on = false; h.classList.remove('on'); ls.set(key, sb.offsetWidth); map.invalidateSize(); if(panelId === 'rightbar') renderDrawer(); };
     h.addEventListener('pointerup', end); h.addEventListener('pointercancel', end);
-    h.addEventListener('dblclick', ()=>{ sb.style.width = ''; ls.set(key, ''); map.invalidateSize(); });
+    h.addEventListener('dblclick', ()=>{ sb.style.width = ''; ls.set(key, ''); map.invalidateSize(); if(panelId === 'rightbar') renderDrawer(); });
   }
-  sideResize('sidebar', 'sidebar-resize', 1, 260, 'wq-left-w');
-  sideResize('rightbar', 'rightbar-resize', -1, 240, 'wq-right-w');
+  sideResize('sidebar', 'sidebar-resize', 1, 260, 'wq-left-w', 620);
+  sideResize('rightbar', 'rightbar-resize', -1, 300, 'wq-right-w2', 900);   // new key: the old right panel was narrower
 })();
-let rT = null; window.addEventListener('resize', ()=>{ clearTimeout(rT); rT = setTimeout(()=>{ if(state.dtab === 'piper') drawPiper(); }, 120); });
+let rT = null; window.addEventListener('resize', ()=>{ clearTimeout(rT); rT = setTimeout(()=>{ if(state.dtab === 'piper' && !drawerHidden()) drawPiper(); }, 120); });
 
 /* ==================================================================== */
 /* 13. Water Quality Portal: pull an area's results and merge them      */
@@ -1574,7 +1574,7 @@ function wqpRender(){
   $('wqp-sel-n').textContent = sel.length.toLocaleString() + ' WQP site' + (sel.length === 1 ? '' : 's');
   const pnames = [...wqp.picks.keys()], ps = wqpPickSet();
   $('wqp-sel-lbl').textContent = name + (ps ? ' · sites that measured ' + (pnames.length > 2 ? pnames.length + ' picked parameters' : pnames.join(' or ')) + (wqpPicksPending() ? ' (still checking WQP…)' : '') : '') + (wqp.aqSel ? ' · reported aquifer: ' + wqpAqLabel() : '') + ' · ' + res.toLocaleString() + ' water results · ' + act.toLocaleString() + ' sampling events, all years';
-  $('wqp-status').textContent = wqp.sites.length.toLocaleString() + ' NM monitoring locations, as of ' + new Date(wqp.at).toLocaleDateString() + '. Pick the area in the right-hand drawer.';
+  $('wqp-status').textContent = wqp.sites.length.toLocaleString() + ' NM monitoring locations, as of ' + new Date(wqp.at).toLocaleDateString() + '. Pick the area in the Area tab.';
   { const ps2 = wqpPickSet(); wqpAqRender(wqp.sites.filter(q=>wqp.types.has(q.t) && inArea(q) && (!ps2 || ps2.has(q.id)))); }
   // site types, counted inside the area
   const inA = wqp.sites.filter(q=>inArea(q)), tc = new Map(); inA.forEach(q=>tc.set(q.t, (tc.get(q.t)||0) + 1));
@@ -2934,7 +2934,7 @@ function xpAvail(){
 let xpBusy = false;
 $('xp-params').addEventListener('change', xpAvail);
 $('xp-none').onclick = ()=>{ document.querySelectorAll('#xp-params input').forEach(i=>{ i.checked = false; }); xpAvail(); };
-document.querySelector('#rightbar .tab-btn[data-tab="export"]').addEventListener('click', xpAvail);
+document.querySelector('.tab-btn[data-tab="export"]').addEventListener('click', xpAvail);
 xpAvail();
 
 $('xp-go').onclick = async ()=>{

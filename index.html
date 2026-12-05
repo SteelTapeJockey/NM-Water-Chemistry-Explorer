@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=2026-12-02">
+<link rel="stylesheet" href="css/style.css?v=2026-12-04">
 </head>
 <body>
 
@@ -25,159 +25,248 @@
 
 <div id="body">
   <aside id="sidebar">
-    <div id="sidebar-resize"></div>
-    <div class="tabs" role="tablist" aria-label="Data sources">
-      <button class="tab-btn active" data-tab="analyte" role="tab"><span class="tl">Weaver API</span><span class="ts">13 analytes</span></button>
-      <button class="tab-btn" data-tab="wqp" role="tab"><span class="tl">WQP</span><span class="ts">USGS · EPA</span></button>
-      <button class="tab-btn" data-tab="systems" role="tab"><span class="tl">Public Water Systems</span><span class="ts">NMED · CCRs</span></button>
-      <button class="tab-btn" data-tab="layers" role="tab"><span class="tl">Public API Layers</span><span class="ts">NMED · more</span></button>
+    <div id="sidebar-resize" title="Drag to resize"></div>
+    <div class="tabs" role="tablist" aria-label="Area, filters and data sources" data-group="left">
+      <button class="tab-btn" data-tab="area" role="tab"><span class="tl">Area</span><span class="ts">county · HUC · polygon</span></button>
+      <button class="tab-btn" data-tab="filters" role="tab"><span class="tl">Filters</span><span class="ts">source · depth · year</span></button>
+      <button class="tab-btn active" data-tab="sources" role="tab"><span class="tl">Sources</span><span class="ts">Weaver · WQP · PWS · layers</span></button>
+    </div>
+    <!-- AREA -->
+    <div class="tabpanel" data-group="left" id="tab-area">
+      <div class="section">
+        <h4>Current selection</h4>
+        <div class="card" id="area-card">
+          <div class="big" id="area-n">–</div>
+          <div class="lbl" id="area-name">Statewide (no area selected)</div>
+        </div>
+      </div>
+      <div class="section">
+        <h4>Draw or upload</h4>
+        <div class="btnrow">
+          <button class="btn primary" id="btn-draw">Draw polygon</button>
+          <button class="btn" id="btn-upload">Upload GeoJSON</button>
+        </div>
+        <button class="btn" id="btn-edit-area" hidden style="width:100%;margin-bottom:8px">Edit shape</button>
+        <button class="btn" id="btn-clear-area" style="width:100%">Clear selection</button>
+        <input type="file" id="file-input" accept=".geojson,.json,application/geo+json,application/json">
+        <p class="hint" id="area-draw-hint">Click the map to add vertices; double-click or press Finish to close the shape. Esc cancels. A drawn shape can be reshaped afterwards.</p>
+      </div>
+      <div class="section">
+        <h4>County</h4>
+        <select class="selfield" id="county-select"><option value="">Loading counties…</option></select>
+      </div>
+      <div class="section">
+        <h4>Watershed (HUC‑8)</h4>
+        <select class="selfield" id="huc-select"><option value="">Loading watersheds…</option></select>
+      </div>
+      <div class="section">
+        <h4>Aquifer</h4>
+        <select class="selfield" id="aq-select"><option value="">Loading aquifers…</option></select>
+      </div>
+      <div class="section">
+        <h4>Aquifer Mapping study area (NMBGMR)</h4>
+        <select class="selfield" id="study-select"><option value="">Loading study areas…</option></select>
+      </div>
+      <div class="section">
+        <h4>Boundaries on the map</h4>
+        <p class="hint" style="margin:0 0 8px">Turn on a boundary layer, then click a shape on the map to select it as the area.</p>
+        <div class="row"><label><input type="checkbox" id="layer-counties"> Counties</label></div>
+        <div class="row"><label><input type="checkbox" id="layer-huc"> Watersheds (HUC‑8)</label></div>
+        <div class="row"><label><input type="checkbox" id="layer-aq"> Aquifers</label></div>
+        <div class="row"><label><input type="checkbox" id="layer-study"> Aquifer Mapping study areas</label></div>
+      </div>
     </div>
 
-    <!-- ANALYTE -->
-    <div class="tabpanel active" id="tab-analyte">
+    <!-- FILTERS -->
+    <div class="tabpanel" data-group="left" id="tab-filters">
+      <p class="hint" style="margin:0 0 12px">These limits apply to every view: the map, the summary table, the Piper diagram and the exports.</p>
       <div class="section">
-        <div class="section-head-row"><h4>Analyte</h4><span><span class="count" id="an-scope" style="font-size:10.5px;color:var(--muted);font-family:var(--font-mono)">wells · % over standard</span> · <button class="btn small" id="an-clear" style="font-size:12.5px;padding:6px 14px;margin-left:4px" title="Clear the analyte and hide wells, to look at water systems only">Clear</button></span></div>
-        <div id="analyte-list"></div>
+        <div class="section-head-row"><h4>Data source</h4><button class="linkbtn" id="src-all">All</button></div>
+        <div id="src-list"></div>
       </div>
       <div class="section">
-        <h4>Value shown for each well</h4>
-        <div class="seg" id="basis-seg">
-          <button data-basis="latest" class="active">Latest sample</button>
-          <button data-basis="max">Maximum</button>
-          <button data-basis="mean">Mean</button>
-        </div>
-        <p class="hint">Latest is the most recent sample on record, whatever its date. Maximum flags wells that have <i>ever</i> exceeded a standard.</p>
-      </div>
-      <div class="section">
-        <h4>Compare against</h4>
-        <select class="selfield" id="std-select">
-          <option value="epa">EPA drinking water (MCL / secondary SMCL)</option>
-          <option value="nm">NM groundwater standards (20.6.2.3103 NMAC)</option>
-        </select>
-        <p class="hint" id="std-hint"></p>
-      </div>
-      <div class="section">
-        <div class="section-head-row"><h4>Concentration range <span id="conc-unit" style="text-transform:none;letter-spacing:0"></span></h4><button class="linkbtn" id="conc-clear">Clear</button></div>
+        <div class="section-head-row"><h4>Well depth (ft)</h4><button class="linkbtn" id="depth-clear">Clear</button></div>
         <div class="numrow">
-          <input class="numfield" type="number" step="any" id="conc-min" placeholder="min">
+          <input class="numfield" type="number" id="depth-min" placeholder="min">
           <span>to</span>
-          <input class="numfield" type="number" step="any" id="conc-max" placeholder="max">
+          <input class="numfield" type="number" id="depth-max" placeholder="max">
         </div>
+        <div class="row" style="margin-top:8px"><label><input type="checkbox" id="depth-require"> Only wells with a recorded depth</label></div>
       </div>
       <div class="section">
-        <h4>Exceedance</h4>
-        <div class="seg" id="exceed-seg">
-          <button data-ex="all" class="active">All wells</button>
-          <button data-ex="over">Above standard</button>
-          <button data-ex="under">At or below</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- WQP -->
-    <div class="tabpanel" id="tab-wqp">
-      <div class="section">
-        <p class="hint" style="margin:0">Every Water Quality Portal monitoring location in New Mexico (USGS NWIS and EPA, state and tribal STORET), all site types and all parameters. Choose an area in the right-hand drawer, then see what was measured there and download all of it.</p>
-      </div>
-      <div class="section">
-        <div class="card"><div class="mid" id="wqp-sel-n">–</div><div class="lbl" id="wqp-sel-lbl">Loading the WQP site list…</div></div>
-        <div class="toggle-row" style="margin-top:10px"><span class="tlabel">Show WQP sites on the map</span><label class="switch"><input type="checkbox" id="wqp-show"><span class="track"></span></label></div>
-        <p class="hint" id="wqp-status"></p>
-      </div>
-      <div class="section">
-        <div class="section-head-row"><h4>Site types</h4><span><button class="linkbtn" id="wqp-types-all">All</button> · <button class="linkbtn" id="wqp-types-none">None</button></span></div>
-        <div id="wqp-types" class="wlist"></div>
-        <p class="hint">Counts are sites in the selected area. Unchecked types are hidden on the map and left out of downloads.</p>
-      </div>
-      <div class="section">
-        <div class="section-head-row"><h4>Reported aquifer</h4><button class="linkbtn" id="wqp-aq-clear" hidden>Clear</button></div>
-        <button class="btn small" id="wqp-aq-load" style="width:100%">Load aquifer designations</button>
-        <select class="selfield" id="wqp-aq" hidden aria-label="Reported aquifer or formation"></select>
-        <p class="hint" id="wqp-aq-hint" style="margin-top:6px"></p>
-      </div>
-      <div class="section">
-        <div class="section-head-row"><h4>Sample dates</h4><button class="linkbtn" id="wqp-date-clear">Clear</button></div>
+        <div class="section-head-row"><h4>Latest sample year</h4><button class="linkbtn" id="year-clear">Clear</button></div>
         <div class="numrow">
-          <input class="numfield" type="date" id="wqp-from" aria-label="From date">
+          <input class="numfield" type="number" id="year-from" placeholder="from">
           <span>to</span>
-          <input class="numfield" type="date" id="wqp-to" aria-label="To date">
+          <input class="numfield" type="number" id="year-to" placeholder="to">
         </div>
-        <p class="hint">Applies to downloads. Leave blank for the full record.</p>
+        <p class="hint">Uses the date of the well's latest sample for the selected analyte. Set "from 2010" to drop decades-old results.</p>
       </div>
       <div class="section">
-        <div class="section-head-row"><h4>Parameters measured here</h4><span><button class="linkbtn" id="wqp-groups-all">All</button> · <button class="linkbtn" id="wqp-groups-none">None</button></span></div>
-        <input type="search" class="wq-search" id="wqp-search" placeholder="Search parameters: tritium, arsenic, isotope…" autocomplete="off" spellcheck="false" aria-label="Search WQP parameter names">
-        <div id="wqp-search-res" class="wlist" hidden></div>
-        <div id="wqp-picks-box" hidden>
-          <div class="section-head-row" style="margin:2px 0 4px"><h4 style="font-size:11px">Picked parameters</h4><button class="linkbtn" id="wqp-picks-clear">Clear</button></div>
-          <div id="wqp-picks" class="wq-picks"></div>
-          <div class="toggle-row" style="margin-bottom:8px"><span class="tlabel">Only sites that measured them</span><label class="switch"><input type="checkbox" id="wqp-picks-only" checked><span class="track"></span></label></div>
-        </div>
-        <div id="wqp-groups" class="wlist"></div>
-        <p class="hint" id="wqp-groups-hint"></p>
+        <h4>Minimum samples for the selected analyte</h4>
+        <input class="numfield" type="number" id="min-n" min="1" value="1">
       </div>
       <div class="section">
-        <h4>Download results</h4>
-        <button class="btn primary" id="wqp-dl" style="width:100%">Download results (CSV)</button>
-        <button class="btn small" id="wqp-stop" hidden style="width:100%;margin-top:6px">Stop and save what's downloaded</button>
-        <p class="hint" id="wqp-dl-hint"></p>
-        <p class="hint" id="wqp-dl-progress"></p>
-      </div>
-      <div class="section">
-        <h4>Add chemistry to the explorer</h4>
-        <p class="hint" style="margin:0 0 8px">Pulls the 13 analytes for the checked groundwater site types (well, spring, subsurface, aggregate groundwater use) in this area and adds them to the map, summary, Piper diagram and exports. Weaver API values win where both exist.</p>
-        <button class="btn" id="btn-wqp-load" style="width:100%">Add WQP chemistry for this area</button>
-        <p class="hint" id="wqp-progress"></p>
-      </div>
-      <div class="section">
-        <div class="section-head-row"><h4>Chemistry added from WQP</h4><button class="linkbtn" id="wqp-clear-all">Remove all</button></div>
-        <div id="wqp-pulls"></div>
+        <div class="toggle-row"><span class="tlabel">Only wells with a charge balance within ±10%</span><label class="switch"><input type="checkbox" id="cbe-only"><span class="track"></span></label></div>
+        <div class="toggle-row"><span class="tlabel">Show wells without the selected analyte (grey)</span><label class="switch"><input type="checkbox" id="show-missing"><span class="track"></span></label></div>
+        <p class="hint">Charge balance uses each well's latest Ca, Mg, Na, K, HCO₃, CO₃, Cl and SO₄. Those latest values can come from different sampling dates.</p>
       </div>
     </div>
 
-    <!-- SYSTEMS -->
-    <div class="tabpanel" id="tab-systems">
-      <div class="section">
-        <input type="search" class="selfield" id="dw-search" placeholder="Search systems by name, PWS ID, city or county" autocomplete="off" style="margin-bottom:6px">
-        <p class="hint" id="dw-search-hint" style="margin:0" hidden>Searching all of New Mexico, ignoring the selected area.</p>
+    <!-- SOURCES: one sub-tab per data source -->
+    <div class="tabpanel nest active" data-group="left" id="tab-sources">
+      <div class="tabs subtabs" role="tablist" aria-label="Data sources" data-group="src">
+        <button class="tab-btn active" data-tab="analyte" role="tab"><span class="tl">Weaver API</span><span class="ts">13 analytes</span></button>
+        <button class="tab-btn" data-tab="wqp" role="tab"><span class="tl">WQP</span><span class="ts">USGS · EPA</span></button>
+        <button class="tab-btn" data-tab="systems" role="tab"><span class="tl">Public Water Systems</span><span class="ts">NMED · CCRs</span></button>
+        <button class="tab-btn" data-tab="layers" role="tab"><span class="tl">Public API Layers</span><span class="ts">NMED · more</span></button>
       </div>
-      <div class="section">
-        <h4>Public water system sources</h4>
-        <p class="hint" style="margin:0">Wells, springs and intakes permitted by the NMED Drinking Water Bureau. Click a source for its system, population served and the nearest chemistry wells.</p>
-      </div>
-      <div class="section">
-        <h4>Show on map</h4>
-        <div class="row"><label><input type="checkbox" id="dw-gw"><span class="swatch sq" style="background:var(--dw-gw)"></span> Active groundwater sources</label><span class="count" id="dw-n-gw"></span></div>
-        <div class="row"><label><input type="checkbox" id="dw-sw"><span class="swatch sq" style="background:var(--dw-sw)"></span> Active surface-water sources</label><span class="count" id="dw-n-sw"></span></div>
-        <div class="row"><label><input type="checkbox" id="dw-off"><span class="swatch sq" style="background:var(--dw-off)"></span> Inactive sources</label><span class="count" id="dw-n-off"></span></div>
-        <p class="hint" id="dw-status"></p>
-      </div>
-      <div class="section">
-        <h4>Consumer Confidence Report year</h4>
-        <select class="selfield" id="ccr-year"></select>
-        <p class="hint" id="ccr-hint">CCR links open the Drinking Water Watch report (PDF) for that system and year.</p>
-        <div class="toggle-row" style="margin-top:10px"><span class="tlabel" id="dw-color-lbl">Color sources by their system's CCR result for the selected analyte</span><label class="switch"><input type="checkbox" id="dw-color-ccr"><span class="track"></span></label></div>
-        <div class="toggle-row"><span class="tlabel">Only systems with a CCR value above a limit</span><label class="switch"><input type="checkbox" id="ccr-over-only"><span class="track"></span></label></div>
-      </div>
-      <div class="section">
-        <div class="section-head-row"><h4>Systems in this area</h4><span><button class="linkbtn" id="dw-export">Sources CSV</button> · <button class="linkbtn" id="ccr-export">CCR values CSV</button></span></div>
-        <div class="card" style="margin-bottom:8px"><div class="mid" id="dw-sum-n">–</div><div class="lbl" id="dw-sum-lbl"></div></div>
-        <div class="seg" id="dw-type-seg" style="margin-bottom:6px">
-          <button data-pt="all" class="active">All</button>
-          <button data-pt="C">Community</button>
-          <button data-pt="NTNC">Non-transient</button>
-          <button data-pt="NC">Transient</button>
+      <!-- ANALYTE -->
+      <div class="tabpanel active" data-group="src" id="tab-analyte">
+        <div class="section">
+          <div class="section-head-row"><h4>Analyte</h4><span><span class="count" id="an-scope" style="font-size:10.5px;color:var(--muted);font-family:var(--font-mono)">wells · % over standard</span> · <button class="btn small" id="an-clear" style="font-size:12.5px;padding:6px 14px;margin-left:4px" title="Clear the analyte and hide wells, to look at water systems only">Clear</button></span></div>
+          <div id="analyte-list"></div>
         </div>
-        <div id="dw-list"></div>
+        <div class="section">
+          <h4>Value shown for each well</h4>
+          <div class="seg" id="basis-seg">
+            <button data-basis="latest" class="active">Latest sample</button>
+            <button data-basis="max">Maximum</button>
+            <button data-basis="mean">Mean</button>
+          </div>
+          <p class="hint">Latest is the most recent sample on record, whatever its date. Maximum flags wells that have <i>ever</i> exceeded a standard.</p>
+        </div>
+        <div class="section">
+          <h4>Compare against</h4>
+          <select class="selfield" id="std-select">
+            <option value="epa">EPA drinking water (MCL / secondary SMCL)</option>
+            <option value="nm">NM groundwater standards (20.6.2.3103 NMAC)</option>
+          </select>
+          <p class="hint" id="std-hint"></p>
+        </div>
+        <div class="section">
+          <div class="section-head-row"><h4>Concentration range <span id="conc-unit" style="text-transform:none;letter-spacing:0"></span></h4><button class="linkbtn" id="conc-clear">Clear</button></div>
+          <div class="numrow">
+            <input class="numfield" type="number" step="any" id="conc-min" placeholder="min">
+            <span>to</span>
+            <input class="numfield" type="number" step="any" id="conc-max" placeholder="max">
+          </div>
+        </div>
+        <div class="section">
+          <h4>Exceedance</h4>
+          <div class="seg" id="exceed-seg">
+            <button data-ex="all" class="active">All wells</button>
+            <button data-ex="over">Above standard</button>
+            <button data-ex="under">At or below</button>
+          </div>
+        </div>
       </div>
-    </div>
 
-    <!-- PUBLIC API LAYERS -->
-    <div class="tabpanel" id="tab-layers">
-      <div class="section">
-        <p class="hint" style="margin:0">Map layers from public agency services, loaded when you turn them on. Click a feature for its full record. Counts are features inside the selected area.</p>
+      <!-- WQP -->
+      <div class="tabpanel" data-group="src" id="tab-wqp">
+        <div class="section">
+          <p class="hint" style="margin:0">Every Water Quality Portal monitoring location in New Mexico (USGS NWIS and EPA, state and tribal STORET), all site types and all parameters. Choose an area in the Area tab, then see what was measured there and download all of it.</p>
+        </div>
+        <div class="section">
+          <div class="card"><div class="mid" id="wqp-sel-n">–</div><div class="lbl" id="wqp-sel-lbl">Loading the WQP site list…</div></div>
+          <div class="toggle-row" style="margin-top:10px"><span class="tlabel">Show WQP sites on the map</span><label class="switch"><input type="checkbox" id="wqp-show"><span class="track"></span></label></div>
+          <p class="hint" id="wqp-status"></p>
+        </div>
+        <div class="section">
+          <div class="section-head-row"><h4>Site types</h4><span><button class="linkbtn" id="wqp-types-all">All</button> · <button class="linkbtn" id="wqp-types-none">None</button></span></div>
+          <div id="wqp-types" class="wlist"></div>
+          <p class="hint">Counts are sites in the selected area. Unchecked types are hidden on the map and left out of downloads.</p>
+        </div>
+        <div class="section">
+          <div class="section-head-row"><h4>Reported aquifer</h4><button class="linkbtn" id="wqp-aq-clear" hidden>Clear</button></div>
+          <button class="btn small" id="wqp-aq-load" style="width:100%">Load aquifer designations</button>
+          <select class="selfield" id="wqp-aq" hidden aria-label="Reported aquifer or formation"></select>
+          <p class="hint" id="wqp-aq-hint" style="margin-top:6px"></p>
+        </div>
+        <div class="section">
+          <div class="section-head-row"><h4>Sample dates</h4><button class="linkbtn" id="wqp-date-clear">Clear</button></div>
+          <div class="numrow">
+            <input class="numfield" type="date" id="wqp-from" aria-label="From date">
+            <span>to</span>
+            <input class="numfield" type="date" id="wqp-to" aria-label="To date">
+          </div>
+          <p class="hint">Applies to downloads. Leave blank for the full record.</p>
+        </div>
+        <div class="section">
+          <div class="section-head-row"><h4>Parameters measured here</h4><span><button class="linkbtn" id="wqp-groups-all">All</button> · <button class="linkbtn" id="wqp-groups-none">None</button></span></div>
+          <input type="search" class="wq-search" id="wqp-search" placeholder="Search parameters: tritium, arsenic, isotope…" autocomplete="off" spellcheck="false" aria-label="Search WQP parameter names">
+          <div id="wqp-search-res" class="wlist" hidden></div>
+          <div id="wqp-picks-box" hidden>
+            <div class="section-head-row" style="margin:2px 0 4px"><h4 style="font-size:11px">Picked parameters</h4><button class="linkbtn" id="wqp-picks-clear">Clear</button></div>
+            <div id="wqp-picks" class="wq-picks"></div>
+            <div class="toggle-row" style="margin-bottom:8px"><span class="tlabel">Only sites that measured them</span><label class="switch"><input type="checkbox" id="wqp-picks-only" checked><span class="track"></span></label></div>
+          </div>
+          <div id="wqp-groups" class="wlist"></div>
+          <p class="hint" id="wqp-groups-hint"></p>
+        </div>
+        <div class="section">
+          <h4>Download results</h4>
+          <button class="btn primary" id="wqp-dl" style="width:100%">Download results (CSV)</button>
+          <button class="btn small" id="wqp-stop" hidden style="width:100%;margin-top:6px">Stop and save what's downloaded</button>
+          <p class="hint" id="wqp-dl-hint"></p>
+          <p class="hint" id="wqp-dl-progress"></p>
+        </div>
+        <div class="section">
+          <h4>Add chemistry to the explorer</h4>
+          <p class="hint" style="margin:0 0 8px">Pulls the 13 analytes for the checked groundwater site types (well, spring, subsurface, aggregate groundwater use) in this area and adds them to the map, summary, Piper diagram and exports. Weaver API values win where both exist.</p>
+          <button class="btn" id="btn-wqp-load" style="width:100%">Add WQP chemistry for this area</button>
+          <p class="hint" id="wqp-progress"></p>
+        </div>
+        <div class="section">
+          <div class="section-head-row"><h4>Chemistry added from WQP</h4><button class="linkbtn" id="wqp-clear-all">Remove all</button></div>
+          <div id="wqp-pulls"></div>
+        </div>
       </div>
-      <div id="pub-list"></div>
+
+      <!-- SYSTEMS -->
+      <div class="tabpanel" data-group="src" id="tab-systems">
+        <div class="section">
+          <input type="search" class="selfield" id="dw-search" placeholder="Search systems by name, PWS ID, city or county" autocomplete="off" style="margin-bottom:6px">
+          <p class="hint" id="dw-search-hint" style="margin:0" hidden>Searching all of New Mexico, ignoring the selected area.</p>
+        </div>
+        <div class="section">
+          <h4>Public water system sources</h4>
+          <p class="hint" style="margin:0">Wells, springs and intakes permitted by the NMED Drinking Water Bureau. Click a source for its system, population served and the nearest chemistry wells.</p>
+        </div>
+        <div class="section">
+          <h4>Show on map</h4>
+          <div class="row"><label><input type="checkbox" id="dw-gw"><span class="swatch sq" style="background:var(--dw-gw)"></span> Active groundwater sources</label><span class="count" id="dw-n-gw"></span></div>
+          <div class="row"><label><input type="checkbox" id="dw-sw"><span class="swatch sq" style="background:var(--dw-sw)"></span> Active surface-water sources</label><span class="count" id="dw-n-sw"></span></div>
+          <div class="row"><label><input type="checkbox" id="dw-off"><span class="swatch sq" style="background:var(--dw-off)"></span> Inactive sources</label><span class="count" id="dw-n-off"></span></div>
+          <p class="hint" id="dw-status"></p>
+        </div>
+        <div class="section">
+          <h4>Consumer Confidence Report year</h4>
+          <select class="selfield" id="ccr-year"></select>
+          <p class="hint" id="ccr-hint">CCR links open the Drinking Water Watch report (PDF) for that system and year.</p>
+          <div class="toggle-row" style="margin-top:10px"><span class="tlabel" id="dw-color-lbl">Color sources by their system's CCR result for the selected analyte</span><label class="switch"><input type="checkbox" id="dw-color-ccr"><span class="track"></span></label></div>
+          <div class="toggle-row"><span class="tlabel">Only systems with a CCR value above a limit</span><label class="switch"><input type="checkbox" id="ccr-over-only"><span class="track"></span></label></div>
+        </div>
+        <div class="section">
+          <div class="section-head-row"><h4>Systems in this area</h4><span><button class="linkbtn" id="dw-export">Sources CSV</button> · <button class="linkbtn" id="ccr-export">CCR values CSV</button></span></div>
+          <div class="card" style="margin-bottom:8px"><div class="mid" id="dw-sum-n">–</div><div class="lbl" id="dw-sum-lbl"></div></div>
+          <div class="seg" id="dw-type-seg" style="margin-bottom:6px">
+            <button data-pt="all" class="active">All</button>
+            <button data-pt="C">Community</button>
+            <button data-pt="NTNC">Non-transient</button>
+            <button data-pt="NC">Transient</button>
+          </div>
+          <div id="dw-list"></div>
+        </div>
+      </div>
+
+      <!-- PUBLIC API LAYERS -->
+      <div class="tabpanel" data-group="src" id="tab-layers">
+        <div class="section">
+          <p class="hint" style="margin:0">Map layers from public agency services, loaded when you turn them on. Click a feature for its full record. Counts are features inside the selected area.</p>
+        </div>
+        <div id="pub-list"></div>
+      </div>
     </div>
   </aside>
 
@@ -228,95 +317,62 @@
 
   <aside id="rightbar">
     <div id="rightbar-resize" title="Drag to resize"></div>
-    <div class="tabs" role="tablist" aria-label="Area and filters">
-      <button class="tab-btn active" data-tab="area" role="tab"><span class="tl">Area</span><span class="ts">county · HUC · polygon</span></button>
-      <button class="tab-btn" data-tab="filters" role="tab"><span class="tl">Filters</span><span class="ts">source · depth · year</span></button>
+    <div class="tabs" role="tablist" aria-label="Results and export" data-group="right">
+      <button class="tab-btn active" data-tab="data" role="tab"><span class="tl">Data &amp; charts</span><span class="ts">summary · Piper · wells</span></button>
       <button class="tab-btn" data-tab="export" role="tab"><span class="tl">Export samples</span><span class="ts">Weaver · WQP · PWS</span></button>
     </div>
-    <!-- AREA -->
-    <div class="tabpanel active" id="tab-area">
-      <div class="section">
-        <h4>Current selection</h4>
-        <div class="card" id="area-card">
-          <div class="big" id="area-n">–</div>
-          <div class="lbl" id="area-name">Statewide (no area selected)</div>
+    <!-- DATA & CHARTS (was the bottom drawer) -->
+    <div class="tabpanel nest active" data-group="right" id="tab-data">
+      <div id="drawer">
+        <div id="drawer-head">
+          <div class="dh-row"><span class="title" id="drawer-title">Arsenic</span><span class="sub" id="drawer-sub"></span></div>
+          <div class="dh-row">
+          <div id="drawer-tabs">
+            <button data-dtab="summary" class="active">Summary</button>
+            <button data-dtab="piper">Piper diagram</button>
+            <button data-dtab="wells">Wells</button>
+          </div>
+          <button class="btn small" id="btn-export-csv" title="All wells in the current selection, every analyte">Export CSV</button>
+          <span class="spacer"></span>
+          <button class="btn small" id="btn-export-geojson">GeoJSON</button>
+          </div>
         </div>
-      </div>
-      <div class="section">
-        <h4>Draw or upload</h4>
-        <div class="btnrow">
-          <button class="btn primary" id="btn-draw">Draw polygon</button>
-          <button class="btn" id="btn-upload">Upload GeoJSON</button>
+        <div id="drawer-body">
+          <div class="dpane active" id="pane-summary">
+            <div class="tablewrap"><table class="data" id="sum-table"></table></div>
+            <div class="histwrap">
+              <div class="histhead"><b id="hist-title">Distribution</b><span id="hist-sub"></span><span class="spacer"></span><button class="btn small" id="btn-hist-png">PNG</button></div>
+              <div class="chartbox"><canvas id="hist-canvas"></canvas></div>
+            </div>
+          </div>
+          <div class="dpane" id="pane-piper">
+            <div id="piper-side">
+              <div class="section">
+                <h4>Point color</h4>
+                <div class="seg" id="piper-color-seg">
+                  <button data-pc="facies" class="active">Water type</button>
+                  <button data-pc="value">Analyte</button>
+                </div>
+              </div>
+              <div class="section" style="margin-bottom:10px">
+                <h4>Plotted</h4>
+                <div id="piper-count" style="font-family:var(--font-mono);font-size:12px"></div>
+                <p class="hint" id="piper-note"></p>
+              </div>
+              <div id="piper-legend"></div>
+              <button class="btn small" id="btn-piper-png" style="margin-top:10px;width:100%">Save PNG</button>
+            </div>
+            <div id="piper-box"><canvas id="piper-canvas"></canvas></div>
+          </div>
+          <div class="dpane" id="pane-wells">
+            <div id="wells-tools"><span id="wells-count"></span><span class="spacer"></span><span>Click a row to open the well's sample history</span></div>
+            <div id="wells-scroll"><table class="data" id="wells-table"></table></div>
+          </div>
         </div>
-        <button class="btn" id="btn-edit-area" hidden style="width:100%;margin-bottom:8px">Edit shape</button>
-        <button class="btn" id="btn-clear-area" style="width:100%">Clear selection</button>
-        <input type="file" id="file-input" accept=".geojson,.json,application/geo+json,application/json">
-        <p class="hint" id="area-draw-hint">Click the map to add vertices; double-click or press Finish to close the shape. Esc cancels. A drawn shape can be reshaped afterwards.</p>
-      </div>
-      <div class="section">
-        <h4>County</h4>
-        <select class="selfield" id="county-select"><option value="">Loading counties…</option></select>
-      </div>
-      <div class="section">
-        <h4>Watershed (HUC‑8)</h4>
-        <select class="selfield" id="huc-select"><option value="">Loading watersheds…</option></select>
-      </div>
-      <div class="section">
-        <h4>Aquifer</h4>
-        <select class="selfield" id="aq-select"><option value="">Loading aquifers…</option></select>
-      </div>
-      <div class="section">
-        <h4>Aquifer Mapping study area (NMBGMR)</h4>
-        <select class="selfield" id="study-select"><option value="">Loading study areas…</option></select>
-      </div>
-      <div class="section">
-        <h4>Boundaries on the map</h4>
-        <p class="hint" style="margin:0 0 8px">Turn on a boundary layer, then click a shape on the map to select it as the area.</p>
-        <div class="row"><label><input type="checkbox" id="layer-counties"> Counties</label></div>
-        <div class="row"><label><input type="checkbox" id="layer-huc"> Watersheds (HUC‑8)</label></div>
-        <div class="row"><label><input type="checkbox" id="layer-aq"> Aquifers</label></div>
-        <div class="row"><label><input type="checkbox" id="layer-study"> Aquifer Mapping study areas</label></div>
       </div>
     </div>
-
-    <!-- FILTERS -->
-    <div class="tabpanel" id="tab-filters">
-      <p class="hint" style="margin:0 0 12px">These limits apply to every view: the map, the summary table, the Piper diagram and the exports.</p>
-      <div class="section">
-        <div class="section-head-row"><h4>Data source</h4><button class="linkbtn" id="src-all">All</button></div>
-        <div id="src-list"></div>
-      </div>
-      <div class="section">
-        <div class="section-head-row"><h4>Well depth (ft)</h4><button class="linkbtn" id="depth-clear">Clear</button></div>
-        <div class="numrow">
-          <input class="numfield" type="number" id="depth-min" placeholder="min">
-          <span>to</span>
-          <input class="numfield" type="number" id="depth-max" placeholder="max">
-        </div>
-        <div class="row" style="margin-top:8px"><label><input type="checkbox" id="depth-require"> Only wells with a recorded depth</label></div>
-      </div>
-      <div class="section">
-        <div class="section-head-row"><h4>Latest sample year</h4><button class="linkbtn" id="year-clear">Clear</button></div>
-        <div class="numrow">
-          <input class="numfield" type="number" id="year-from" placeholder="from">
-          <span>to</span>
-          <input class="numfield" type="number" id="year-to" placeholder="to">
-        </div>
-        <p class="hint">Uses the date of the well's latest sample for the selected analyte. Set "from 2010" to drop decades-old results.</p>
-      </div>
-      <div class="section">
-        <h4>Minimum samples for the selected analyte</h4>
-        <input class="numfield" type="number" id="min-n" min="1" value="1">
-      </div>
-      <div class="section">
-        <div class="toggle-row"><span class="tlabel">Only wells with a charge balance within ±10%</span><label class="switch"><input type="checkbox" id="cbe-only"><span class="track"></span></label></div>
-        <div class="toggle-row"><span class="tlabel">Show wells without the selected analyte (grey)</span><label class="switch"><input type="checkbox" id="show-missing"><span class="track"></span></label></div>
-        <p class="hint">Charge balance uses each well's latest Ca, Mg, Na, K, HCO₃, CO₃, Cl and SO₄. Those latest values can come from different sampling dates.</p>
-      </div>
-    </div>
-
     <!-- EXPORT SAMPLES -->
-    <div class="tabpanel" id="tab-export">
+    <div class="tabpanel" data-group="right" id="tab-export">
       <p class="hint" style="margin:0 0 12px">Every result for the parameters you tick, from each source, in one workbook with shared columns, a summary and a per-site sheet. Uses the selected area; the Filters tab does not apply.</p>
       <div class="section">
         <div class="section-head-row"><h4>Parameters</h4><button class="btn small" id="xp-none">Clear</button></div>
@@ -350,54 +406,6 @@
   </aside>
 </div>
 
-<div id="drawer">
-  <div id="drawer-resize"></div>
-  <div id="drawer-head">
-    <span class="title" id="drawer-title">Arsenic</span>
-    <span class="sub" id="drawer-sub"></span>
-    <div class="spacer"></div>
-    <div id="drawer-tabs">
-      <button data-dtab="summary" class="active">Summary</button>
-      <button data-dtab="piper">Piper diagram</button>
-      <button data-dtab="wells">Wells</button>
-    </div>
-    <button class="btn small" id="btn-export-csv" title="All wells in the current selection, every analyte">Export CSV</button>
-    <button class="btn small" id="btn-export-geojson">GeoJSON</button>
-    <button class="xbtn" id="drawer-toggle" title="Collapse panel" aria-label="Collapse panel">▾</button>
-  </div>
-  <div id="drawer-body">
-    <div class="dpane active" id="pane-summary">
-      <div class="tablewrap"><table class="data" id="sum-table"></table></div>
-      <div class="histwrap">
-        <div class="histhead"><b id="hist-title">Distribution</b><span id="hist-sub"></span><span class="spacer"></span><button class="btn small" id="btn-hist-png">PNG</button></div>
-        <div class="chartbox"><canvas id="hist-canvas"></canvas></div>
-      </div>
-    </div>
-    <div class="dpane" id="pane-piper">
-      <div id="piper-side">
-        <div class="section">
-          <h4>Point color</h4>
-          <div class="seg" id="piper-color-seg">
-            <button data-pc="facies" class="active">Water type</button>
-            <button data-pc="value">Analyte</button>
-          </div>
-        </div>
-        <div class="section" style="margin-bottom:10px">
-          <h4>Plotted</h4>
-          <div id="piper-count" style="font-family:var(--font-mono);font-size:12px"></div>
-          <p class="hint" id="piper-note"></p>
-        </div>
-        <div id="piper-legend"></div>
-        <button class="btn small" id="btn-piper-png" style="margin-top:10px;width:100%">Save PNG</button>
-      </div>
-      <div id="piper-box"><canvas id="piper-canvas"></canvas></div>
-    </div>
-    <div class="dpane" id="pane-wells">
-      <div id="wells-tools"><span id="wells-count"></span><span class="spacer"></span><span>Click a row to open the well's sample history</span></div>
-      <div id="wells-scroll"><table class="data" id="wells-table"></table></div>
-    </div>
-  </div>
-</div>
 
 <!-- Single well -->
 <div class="modal hidden" id="well-modal" role="dialog" aria-modal="true" aria-labelledby="wm-title">
@@ -635,6 +643,6 @@ var WQPCore = (function(){
 if(typeof module !== 'undefined') module.exports = WQPCore;
 </script>
 <script src="js/nm-water-methods.js"></script>
-<script src="js/app.js"></script>
+<script src="js/app.js?v=2026-12-04"></script>
 </body>
 </html>

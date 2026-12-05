@@ -60,7 +60,7 @@ Popups for NMBGMR wells (source `NMBGMR`) add two sections from the Ocotillo API
 
 ## Export samples tab
 
-Right drawer → **Export samples**. Tick one or more parameters, choose the sources, and download. Any other WQP parameter can be added with the search box above the list. Added parameters come from WQP only; the Weaver API has none of them. The workbook has these sheets:
+Right panel → **Export samples**. Tick one or more parameters, choose the sources, and download. Any other WQP parameter can be added with the search box above the list. Added parameters come from WQP only; the Weaver API has none of them. The workbook has these sheets:
 
 - **Read me**: what was pulled, when, for what area, and what every column means.
 - **Summary**: counts, date range, unit, minimum, median and maximum by source, water source, county and aquifer.

@@ -67,7 +67,7 @@ a{color:var(--accent);}
 /* ---------- Layout ---------- */
 #body{flex:1; display:flex; min-height:0;}
 #sidebar{width:340px; min-width:260px; max-width:520px; flex:0 0 auto; background:var(--surface-1); border-right:1px solid var(--border); display:flex; flex-direction:column; min-height:0; position:relative;}
-#rightbar{width:300px; min-width:240px; max-width:520px; flex:0 0 auto; background:var(--surface-1); border-left:1px solid var(--border); display:flex; flex-direction:column; min-height:0; position:relative;}
+#rightbar{width:480px; min-width:300px; max-width:900px; flex:0 0 auto; background:var(--surface-1); border-left:1px solid var(--border); display:flex; flex-direction:column; min-height:0; position:relative;}
 #sidebar-resize, #rightbar-resize{position:absolute; top:0; width:7px; height:100%; cursor:col-resize; z-index:5; touch-action:none;}
 #sidebar-resize{right:-4px;}
 #rightbar-resize{left:-4px;}
@@ -80,6 +80,14 @@ a{color:var(--accent);}
 .tabs button.active{background:var(--surface-1); border-color:var(--border); color:var(--accent); box-shadow:inset 0 3px 0 var(--accent);}
 .tabpanel{display:none; flex:1; min-height:0; overflow-y:auto; padding:14px 14px 24px;}
 .tabpanel.active{display:block;}
+/* a tab whose content has its own sub-tabs (Sources) or its own layout (Data & charts) */
+.tabpanel.nest{padding:0; overflow:hidden; flex-direction:column;}
+.tabpanel.nest.active{display:flex;}
+.tabs.subtabs{padding:6px 8px 0; background:var(--surface-1);}
+.tabs.subtabs button{padding:5px 8px 6px;}
+.tabs.subtabs button .tl{font-size:12px;}
+.tabs.subtabs button .ts{display:none;}
+.tabs.subtabs button.active{background:var(--surface-2); box-shadow:inset 0 2px 0 var(--accent);}
 .section{margin-bottom:18px;}
 .section h4{margin:0 0 8px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); font-weight:600;}
 .section-head-row{display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin-bottom:8px;}
@@ -265,24 +273,36 @@ button.btn:disabled{opacity:.45; cursor:not-allowed;}
 .flag{display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:4px; vertical-align:middle;}
 
 /* ---------- Drawer ---------- */
-#drawer{flex:0 0 auto; height:340px; background:var(--surface-1); border-top:2px solid var(--accent); display:flex; flex-direction:column; position:relative; min-height:42px; box-shadow:0 -10px 24px -4px rgba(20,30,20,.16); z-index:30;}
-:root[data-theme="dark"] #drawer{box-shadow:0 -10px 24px -4px rgba(0,0,0,.5);}
-#drawer.collapsed{height:42px !important;}
-#drawer-resize{position:absolute; top:-5px; left:0; width:100%; height:9px; cursor:row-resize; z-index:5;}
-#drawer-resize::after{content:""; position:absolute; top:2px; left:50%; transform:translateX(-50%); width:44px; height:4px; border-radius:3px; background:var(--border);}
-#drawer-head{flex:0 0 auto; height:42px; display:flex; align-items:center; gap:10px; padding:0 14px; background:var(--wash); border-bottom:1px solid var(--border); overflow-x:auto;}
+#drawer{flex:1; min-height:0; display:flex; flex-direction:column; background:var(--surface-1); container-type:inline-size;}
+/* narrow right panel: analyte symbols only (full name on hover), no bars, tighter cells; below 560 px the 90th
+   percentile column is left out, and below 440 px the median too, so Standard and Wells above stay in view
+   (widen the panel to bring them back) */
+@container (max-width:680px){
+  #sum-table th, #sum-table td{padding:6px 5px; font-size:11.5px;}
+  #sum-table th{font-size:10px;}
+  #sum-table .anfull{display:none;}
+  #sum-table .bar{display:none;}
+}
+@container (max-width:560px){
+  #sum-table th:nth-child(4), #sum-table td:nth-child(4){display:none;}
+}
+@container (max-width:440px){
+  #sum-table th:nth-child(3), #sum-table td:nth-child(3){display:none;}
+}
+#drawer-head{flex:0 0 auto; display:flex; flex-direction:column; gap:6px; padding:8px 12px; background:var(--wash); border-bottom:1px solid var(--border);}
+#drawer-head .dh-row{display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap;}
 #drawer-head .title{font-weight:700; font-size:14px; font-family:var(--font-display); color:var(--accent); white-space:nowrap;}
-#drawer-head .sub{font-size:11px; color:var(--muted); font-family:var(--font-mono); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0;}
+#drawer-head .sub{font-size:11px; color:var(--muted); font-family:var(--font-mono); min-width:0;}
 #drawer-head .spacer{flex:1;}
 #drawer-tabs{display:flex; gap:2px; flex:0 0 auto;}
 #drawer-tabs button{border:1px solid transparent; background:none; color:var(--ink-2); font-weight:600; font-size:12px; padding:5px 10px; border-radius:6px;}
 #drawer-tabs button.active{background:var(--surface-1); border-color:var(--border); color:var(--accent);}
 #drawer-body{flex:1; min-height:0; display:flex; overflow:hidden;}
-#drawer.collapsed #drawer-body{display:none;}
 .dpane{display:none; flex:1; min-width:0; min-height:0;}
 .dpane.active{display:flex;}
-#pane-summary .tablewrap{flex:1 1 56%; min-width:0; overflow:auto; border-right:1px solid var(--border);}
-#pane-summary .histwrap{flex:1 1 44%; min-width:0; display:flex; flex-direction:column; padding:10px 14px 8px;}
+#pane-summary{flex-direction:column;}
+#pane-summary .tablewrap{flex:0 1 auto; max-height:55%; min-height:120px; overflow:auto; border-bottom:1px solid var(--border);}
+#pane-summary .histwrap{flex:1 1 auto; min-height:200px; display:flex; flex-direction:column; padding:10px 14px 8px;}
 .histhead{display:flex; align-items:baseline; gap:8px; margin-bottom:4px;}
 .histhead b{font-family:var(--font-display); font-size:14px;}
 .histhead span{font-size:11px; color:var(--muted); font-family:var(--font-mono);}
@@ -301,9 +321,12 @@ table.data tr.cur td{background:var(--accent-soft);}
 table.data td .anm{font-family:var(--font-ui); font-weight:600; color:var(--ink-1);}
 .bar{display:inline-block; height:7px; border-radius:2px; vertical-align:middle; margin-left:6px; background:var(--c-over);}
 .pct-chip{display:inline-block; min-width:44px; padding:1px 6px; border-radius:999px; font-size:11px; text-align:center;}
-#pane-piper{position:relative;}
-#piper-side{width:230px; flex:0 0 auto; border-right:1px solid var(--border); padding:12px 14px; overflow-y:auto;}
-#piper-box{flex:1; min-width:0; position:relative;}
+#pane-piper{position:relative; flex-direction:column;}
+#piper-side{flex:0 0 auto; max-height:40%; border-bottom:1px solid var(--border); padding:10px 12px; overflow-y:auto; display:flex; flex-wrap:wrap; gap:4px 16px; align-items:flex-start;}
+#piper-side .section{margin:0;}
+#piper-side #piper-legend{flex:1 1 100%;}
+#piper-side #btn-piper-png{margin-top:4px !important; width:auto !important;}
+#piper-box{flex:1; min-width:0; min-height:260px; position:relative;}
 #piper-canvas{position:absolute; inset:0; width:100%; height:100%;}
 #pane-wells{flex-direction:column;}
 #wells-tools{display:flex; align-items:center; gap:10px; padding:8px 14px; border-bottom:1px solid var(--border); font-size:12px; color:var(--muted); flex-wrap:wrap;}
@@ -352,11 +375,15 @@ table.data td .anm{font-family:var(--font-ui); font-weight:600; color:var(--ink-
 ::-webkit-scrollbar-track{background:transparent;}
 
 /* Narrower screens: 900 px is the small-screen width shared by the NM water apps. Up to 1,250 px the side panels narrow
-   so the map keeps room; at 900 px and below the page stacks and scrolls: analytes, then the map with its results drawer,
-   then area, filters and export. Widths set by dragging a panel edge are ignored while stacked. */
+   so the map keeps room; at 900 px and below the page stacks and scrolls: the left panel (area, filters, sources),
+   then the map, then the right panel (data and charts, export). Widths set by dragging a panel edge are ignored while stacked. */
 @media (max-width:1250px){
   #sidebar{width:300px;}
-  #rightbar{width:270px;}
+  #rightbar{width:420px;}
+}
+@media (max-width:1100px){
+  #sidebar{width:280px;}
+  #rightbar{width:340px;}
 }
 @media (max-width:900px){
   body{overflow:auto; height:auto; min-height:100%;}
@@ -366,12 +393,8 @@ table.data td .anm{font-family:var(--font-ui); font-weight:600; color:var(--ink-
   #sidebar{max-height:48vh;}
   #rightbar{order:3; border-top:1px solid var(--border);}
   #mapwrap{flex:none; height:56vh; min-height:320px;}
-  #sidebar-resize, #rightbar-resize, #drawer-resize{display:none;}
-  #drawer{height:auto !important;}
-  #drawer:not(.collapsed) #drawer-body{height:60vh;}
-  #pane-summary{flex-direction:column;}
-  #pane-summary .tablewrap{border-right:0; border-bottom:1px solid var(--border);}
-  #piper-side{width:160px;}
+  #sidebar-resize, #rightbar-resize{display:none;}
+  #tab-data.active{height:70vh;}
   #legend{width:200px;}
 }
 @media (max-width:640px){
