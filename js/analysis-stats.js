@@ -1,0 +1,241 @@
+/* Statistics for the Analysis tab of the NM Groundwater Chemistry Explorer.
+   Pure functions, no page access, so tools/check_analysis_stats.py can test them against scipy, lifelines and pymannkendall.
+
+   Non-detects (left-censored values) follow Helsel, Statistics for Censored Environmental Data (2012):
+   - Rank tests (Mann-Kendall, Kruskal-Wallis, Spearman) re-censor at the highest detection limit in the comparison:
+     every value below that limit, detected or not, becomes one tie at the bottom. Nothing is invented below a limit,
+     and a falling detection limit cannot make a false downward trend.
+   - Distributions (median, percentiles) use Kaplan-Meier, flipped for left-censored data.
+   - Non-detects whose limit is above every detected value are left out of rank tests (S.informative).
+   - Sen's slope uses the re-censored values with the censored ones at the limit, and is not reported when more than
+     half the values are censored. */
+(function(root){
+'use strict';
+const S = {};
+
+/* ---- distributions ---- */
+// complementary error function, Numerical Recipes erfcc: relative error < 1.2e-7 everywhere, so tail p-values stay accurate
+S.erfc = x => {
+  const z = Math.abs(x), t = 1/(1 + 0.5*z);
+  const r = t*Math.exp(-z*z - 1.26551223 + t*(1.00002368 + t*(0.37409196 + t*(0.09678418 + t*(-0.18628806 + t*(0.27886807 + t*(-1.13520398 + t*(1.48851587 + t*(-0.82215223 + t*0.17087277)))))))));
+  return x >= 0 ? r : 2 - r;
+};
+S.normP2 = z => Math.min(1, S.erfc(Math.abs(z)/Math.SQRT2));   // two-sided p for a standard normal z
+S.lgamma = x => {   // Lanczos, g=7
+  const c = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+  if(x < 0.5) return Math.log(Math.PI/Math.sin(Math.PI*x)) - S.lgamma(1 - x);
+  x -= 1; let a = c[0]; const t = x + 7.5;
+  for(let i=1; i<9; i++) a += c[i]/(x + i);
+  return 0.5*Math.log(2*Math.PI) + (x + 0.5)*Math.log(t) - t + Math.log(a);
+};
+// regularized upper incomplete gamma Q(a, x)
+S.gammaQ = (a, x) => {
+  if(x <= 0) return 1;
+  const gl = S.lgamma(a);
+  if(x < a + 1){   // series for P
+    let ap = a, sum = 1/a, del = sum;
+    for(let n=0; n<1000; n++){ ap += 1; del *= x/ap; sum += del; if(Math.abs(del) < Math.abs(sum)*1e-15) break; }
+    return 1 - sum*Math.exp(-x + a*Math.log(x) - gl);
+  }
+  let b = x + 1 - a, c = 1/1e-300, d = 1/b, h = d;   // continued fraction for Q (Lentz)
+  for(let i=1; i<1000; i++){
+    const an = -i*(i - a); b += 2;
+    d = an*d + b; if(Math.abs(d) < 1e-300) d = 1e-300;
+    c = b + an/c; if(Math.abs(c) < 1e-300) c = 1e-300;
+    d = 1/d; const del = d*c; h *= del; if(Math.abs(del - 1) < 1e-15) break;
+  }
+  return Math.exp(-x + a*Math.log(x) - gl)*h;
+};
+S.chi2P = (x, df) => S.gammaQ(df/2, x/2);   // upper tail
+// regularized incomplete beta I_x(a, b)
+function betacf(a, b, x){
+  const qab = a + b, qap = a + 1, qam = a - 1; let c = 1, d = 1 - qab*x/qap; if(Math.abs(d) < 1e-300) d = 1e-300; d = 1/d; let h = d;
+  for(let m=1; m<1000; m++){
+    const m2 = 2*m; let aa = m*(b - m)*x/((qam + m2)*(a + m2));
+    d = 1 + aa*d; if(Math.abs(d) < 1e-300) d = 1e-300; c = 1 + aa/c; if(Math.abs(c) < 1e-300) c = 1e-300; d = 1/d; h *= d*c;
+    aa = -(a + m)*(qab + m)*x/((a + m2)*(qap + m2));
+    d = 1 + aa*d; if(Math.abs(d) < 1e-300) d = 1e-300; c = 1 + aa/c; if(Math.abs(c) < 1e-300) c = 1e-300; d = 1/d;
+    const del = d*c; h *= del; if(Math.abs(del - 1) < 1e-15) break;
+  }
+  return h;
+}
+S.betai = (a, b, x) => {
+  if(x <= 0) return 0; if(x >= 1) return 1;
+  const bt = Math.exp(S.lgamma(a + b) - S.lgamma(a) - S.lgamma(b) + a*Math.log(x) + b*Math.log(1 - x));
+  return x < (a + 1)/(a + b + 2) ? bt*betacf(a, b, x)/a : 1 - bt*betacf(b, a, 1 - x)/b;
+};
+S.tP2 = (t, df) => S.betai(df/2, 0.5, df/(df + t*t));   // two-sided p for Student's t
+
+/* ---- descriptive ---- */
+S.sorted = v => Float64Array.from(v).sort();
+S.quantile = (sortedV, p) => {   // linear interpolation (R type 7, numpy default)
+  const n = sortedV.length; if(!n) return null; if(n === 1) return sortedV[0];
+  const h = (n - 1)*p, lo = Math.floor(h), hi = Math.ceil(h);
+  return sortedV[lo] + (h - lo)*(sortedV[hi] - sortedV[lo]);
+};
+S.median = v => S.quantile(S.sorted(v), 0.5);
+// average ranks (1-based) with ties; returns {r, ties:[sizes]}
+S.ranks = v => {
+  const n = v.length, idx = Array.from({length:n}, (_, i)=>i).sort((a, b)=>v[a] - v[b]), r = new Array(n), ties = [];
+  for(let i=0; i<n;){ let j = i; while(j + 1 < n && v[idx[j+1]] === v[idx[i]]) j++; const avg = (i + j)/2 + 1; for(let k=i; k<=j; k++) r[idx[k]] = avg; if(j > i) ties.push(j - i + 1); i = j + 1; }
+  return {r, ties};
+};
+
+/* ---- censoring ---- */
+// A non-detect whose limit is above every detected value carries no rank information, and re-censoring at it would tie
+// everything (one "< 2.5 mg/L" uranium result, a unit error, would erase a county's data). Rank tests leave those out.
+// cap (optional, chosen by the user): also leave out non-detects with a limit above it. Leaving non-detects out biases results upward,
+// so the page only does it when asked.
+S.informative = (items, cap) => {
+  let mx = -Infinity; for(const it of items) if(!it.nd && it.v > mx) mx = it.v;
+  let lim = mx === -Infinity ? Infinity : mx; if(cap != null && isFinite(cap)) lim = Math.min(lim, cap);
+  if(lim === Infinity) return {items, dropped:0};
+  const keep = items.filter(it=>!(it.nd && it.v > lim));
+  return {items:keep, dropped:items.length - keep.length};
+};
+// a suggested cap: the highest non-detect limit that still leaves more than half the values ranked (not tied at the bottom),
+// so only the high limits are left out. Returns {L, tied, drop, n}, or null when no cap below the current highest limit does that.
+S.suggestCap = items => {
+  const det = S.sorted(items.filter(it=>!it.nd).map(it=>it.v)), lim = S.sorted(items.filter(it=>it.nd).map(it=>it.v));
+  if(!det.length || !lim.length) return null;
+  const lt = (a, x) => { let lo = 0, hi = a.length; while(lo < hi){ const m = (lo + hi) >> 1; if(a[m] < x) lo = m + 1; else hi = m; } return lo; };
+  const le = (a, x) => { let lo = 0, hi = a.length; while(lo < hi){ const m = (lo + hi) >> 1; if(a[m] <= x) lo = m + 1; else hi = m; } return lo; };
+  const top = Math.min(lim[lim.length - 1], det[det.length - 1]); let best = null;
+  for(const L of new Set(lim)){
+    if(L >= top) continue;
+    const keepNd = le(lim, L), tied = lt(det, L) + keepNd, n = det.length + keepNd;
+    if(tied*2 <= n && (!best || L > best.L)) best = {L, tied, drop:lim.length - keepNd, n};
+  }
+  return best && best.drop > 0 ? best : null;
+};
+// items: [{v, nd}] (nd: v is a detection limit). Re-censor at the highest limit: returns {y, c, L, nRe}
+// y: value for rank tests (censored = -Infinity, all tied); s: value for slopes (censored = L); c: censored flags
+S.recensor = items => {
+  let L = null; for(const it of items) if(it.nd && (L == null || it.v > L)) L = it.v;
+  const y = [], s = [], c = []; let nRe = 0;
+  for(const it of items){
+    const cen = L != null && (it.nd || it.v < L);
+    if(cen && !it.nd) nRe++;
+    c.push(cen); y.push(cen ? -Infinity : it.v); s.push(cen ? L : it.v);
+  }
+  return {y, s, c, L, nRe, nCen:c.filter(Boolean).length};
+};
+
+/* ---- Mann-Kendall and Sen ---- */
+// y: values in time order (ties allowed, -Infinity = censored tie); returns S, variance (tie-corrected), n
+function mkCore(y){
+  const n = y.length; let s = 0;
+  for(let i=0; i<n - 1; i++){ const yi = y[i]; for(let j=i+1; j<n; j++){ const d = y[j] - yi; if(d > 0) s++; else if(d < 0) s--; } }   // two censored values: -Inf - -Inf is NaN, a tie
+  // tie groups (-Infinity values compare equal to each other)
+  const cnt = new Map(); for(const v of y) cnt.set(v, (cnt.get(v) || 0) + 1);
+  let tie = 0, tiePairs = 0; for(const t of cnt.values()) if(t > 1){ tie += t*(t - 1)*(2*t + 5); tiePairs += t*(t - 1)/2; }
+  return {S:s, V:(n*(n - 1)*(2*n + 5) - tie)/18, n, tiePairs};
+}
+const zOf = (s, v) => v <= 0 ? 0 : s > 0 ? (s - 1)/Math.sqrt(v) : s < 0 ? (s + 1)/Math.sqrt(v) : 0;
+// pts: [{t (decimal year), v, nd}], sorted by t, one value per time. Returns the Mann-Kendall test with Sen's slope.
+S.mannKendall = (pts0, alpha, cap) => {
+  alpha = alpha || 0.05;
+  const inf = S.informative(pts0, cap), pts = inf.items;
+  const rc = S.recensor(pts), n = pts.length, t = pts.map(p=>p.t);
+  const k = mkCore(rc.y), z = zOf(k.S, k.V), p = S.normP2(z), n0 = n*(n - 1)/2;
+  const tau = n0 > k.tiePairs ? k.S/Math.sqrt((n0 - k.tiePairs)*n0) : 0;
+  const out = {n, S:k.S, varS:k.V, z, p, tau, L:rc.L, nCen:rc.nCen, nRe:rc.nRe, nDrop:inf.dropped, slope:null, lo:null, hi:null, icpt:null};
+  if(rc.nCen*2 <= n){
+    const sl = [];
+    for(let i=0; i<n - 1; i++) for(let j=i+1; j<n; j++){ const dt = t[j] - t[i]; if(dt > 0) sl.push((rc.s[j] - rc.s[i])/dt); }
+    if(sl.length){
+      const ss = S.sorted(sl), N = ss.length; out.slope = S.quantile(ss, 0.5);
+      // confidence interval (Gilbert 1987): ranks (N - C)/2 and (N + C)/2 + 1, C = z(1-alpha/2) * sqrt(var S)
+      const zc = alpha === 0.05 ? 1.959964 : alpha === 0.1 ? 1.644854 : alpha === 0.01 ? 2.575829 : 1.959964, C = zc*Math.sqrt(k.V);
+      const m1 = Math.round((N - C)/2), m2 = Math.round((N + C)/2) + 1;
+      if(m1 >= 1 && m2 <= N){ out.lo = ss[m1 - 1]; out.hi = ss[m2 - 1]; }
+      out.icpt = S.median(rc.s) - out.slope*S.median(t);   // line through (median t, median y), Conover
+    }
+  }
+  return out;
+};
+// seasonal Kendall (Hirsch, Slack and Smith 1982): seasons are calendar quarters unless season() is given.
+// Needs at least two seasons with two or more values; covariance between seasons is ignored (no serial-correlation correction).
+S.seasonalKendall = (pts0, season, cap) => {
+  const pts = S.informative(pts0, cap).items;
+  season = season || (p => Math.min(3, Math.floor((p.t - Math.floor(p.t))*4)));
+  const rc = S.recensor(pts), by = new Map();
+  pts.forEach((p, i)=>{ const g = season(p); if(!by.has(g)) by.set(g, []); by.get(g).push(i); });
+  let s = 0, v = 0, used = 0; const sl = [];
+  for(const ix of by.values()){
+    if(ix.length < 2) continue;
+    used++; const k = mkCore(ix.map(i=>rc.y[i])); s += k.S; v += k.V;
+    for(let a=0; a<ix.length - 1; a++) for(let b=a+1; b<ix.length; b++){ const dt = pts[ix[b]].t - pts[ix[a]].t; if(dt > 0) sl.push((rc.s[ix[b]] - rc.s[ix[a]])/dt); }
+  }
+  if(used < 2) return null;
+  const z = zOf(s, v);
+  return {S:s, varS:v, z, p:S.normP2(z), seasons:used, slope:rc.nCen*2 <= pts.length && sl.length ? S.median(sl) : null};
+};
+
+/* ---- Kaplan-Meier for left-censored data ---- */
+// obs: [{v, nd}]. Returns {cdf:[{x, F}] ascending over detected values, R (probability below the lowest detect, location unknown),
+// q(p) -> {v, lt}, mean range [lo, hi]}. Flipping: a non-detect "< L" is at or below every detected value >= L.
+S.kaplanMeier = obs => {
+  const det = obs.filter(o=>!o.nd).map(o=>o.v), cen = obs.filter(o=>o.nd).map(o=>o.v);
+  if(!det.length) return {n:obs.length, nCen:cen.length, cdf:[], R:1, q:()=>null, mean:null, allCensored:true};
+  const dv = [...new Set(det)].sort((a, b)=>b - a);   // descending
+  const ds = S.sorted(det), cs = S.sorted(cen);
+  const atMost = (sorted, x) => { let lo = 0, hi = sorted.length; while(lo < hi){ const m = (lo + hi) >> 1; if(sorted[m] <= x) lo = m + 1; else hi = m; } return lo; };
+  const below = (sorted, x) => { let lo = 0, hi = sorted.length; while(lo < hi){ const m = (lo + hi) >> 1; if(sorted[m] < x) lo = m + 1; else hi = m; } return lo; };
+  let F = 1; const pts = [];
+  for(const d of dv){
+    pts.push({x:d, F});
+    const e = atMost(ds, d) - below(ds, d);   // detects equal to d
+    const nr = atMost(ds, d) + atMost(cs, d);   // detects <= d, plus non-detects with limit <= d
+    F *= 1 - e/nr;
+  }
+  const R = Math.max(0, F); pts.reverse();
+  const q = p => { if(p <= R + 1e-12) return {v:pts[0].x, lt:true}; for(const k of pts) if(k.F >= p - 1e-12) return {v:k.x, lt:false}; return {v:pts[pts.length-1].x, lt:false}; };
+  let m = 0; for(let i=0; i<pts.length; i++){ const below = i ? pts[i-1].F : R; m += pts[i].x*(pts[i].F - below); }
+  return {n:obs.length, nCen:cen.length, cdf:pts, R, q, mean:[m, m + R*pts[0].x], allCensored:false};
+};
+
+/* ---- group and correlation tests ---- */
+// groups: [[{v, nd}...], ...] -> Kruskal-Wallis H (tie-corrected), df, p, with re-censoring at the highest limit of all groups
+S.kruskal = (groups, cap) => {
+  let mx = -Infinity; for(const x of groups) for(const it of x) if(!it.nd && it.v > mx) mx = it.v;
+  if(cap != null && isFinite(cap)) mx = mx === -Infinity ? cap : Math.min(mx, cap);
+  let dropped = 0;
+  const g = groups.map(x=>{ if(mx === -Infinity) return x; const k = x.filter(it=>!(it.nd && it.v > mx)); dropped += x.length - k.length; return k; }).filter(x=>x.length);
+  if(g.length < 2) return null;
+  const all = [].concat(...g), rc = S.recensor(all), rk = S.ranks(rc.y), N = all.length;
+  let h = 0, o = 0;
+  for(const x of g){ let sr = 0; for(let i=0; i<x.length; i++) sr += rk.r[o + i]; o += x.length; h += sr*sr/x.length; }
+  h = 12/(N*(N + 1))*h - 3*(N + 1);
+  const tc = 1 - rk.ties.reduce((a, t)=>a + t*t*t - t, 0)/(N*N*N - N);
+  if(tc <= 0) return {H:0, df:g.length - 1, p:1, N, L:rc.L, nCen:rc.nCen, nDrop:dropped};
+  h /= tc;
+  return {H:h, df:g.length - 1, p:S.chi2P(h, g.length - 1), N, L:rc.L, nCen:rc.nCen, nDrop:dropped};
+};
+// Spearman rank correlation of paired values; x and y: [{v, nd}] each re-censored at its own highest limit
+S.spearman = (x0, y0, capY) => {
+  const mxOf = a => { let m = -Infinity; for(const it of a) if(!it.nd && it.v > m) m = it.v; return m; }, hx = mxOf(x0);
+  let hy = mxOf(y0); if(capY != null && isFinite(capY)) hy = hy === -Infinity ? capY : Math.min(hy, capY);
+  const x = [], y = []; for(let i=0; i<x0.length; i++){ if((x0[i].nd && hx > -Infinity && x0[i].v > hx) || (y0[i].nd && hy > -Infinity && y0[i].v > hy)) continue; x.push(x0[i]); y.push(y0[i]); }
+  const n = x.length; if(n < 4) return null;
+  const rx = S.ranks(S.recensor(x).y).r, ry = S.ranks(S.recensor(y).y).r;
+  const mx = rx.reduce((a, b)=>a + b, 0)/n, my = ry.reduce((a, b)=>a + b, 0)/n;
+  let sxy = 0, sxx = 0, syy = 0; for(let i=0; i<n; i++){ const a = rx[i] - mx, b = ry[i] - my; sxy += a*b; sxx += a*a; syy += b*b; }
+  if(!sxx || !syy) return {rho:0, p:1, n};
+  const rho = sxy/Math.sqrt(sxx*syy), t = rho*Math.sqrt((n - 2)/Math.max(1e-300, 1 - rho*rho));
+  return {rho, p:Math.abs(rho) >= 1 ? 0 : S.tP2(t, n - 2), n, nDrop:x0.length - n};
+};
+// box-plot numbers (values with non-detects at their limit)
+S.box = v => {
+  const s = S.sorted(v), n = s.length; if(!n) return null;
+  const q1 = S.quantile(s, .25), med = S.quantile(s, .5), q3 = S.quantile(s, .75), iqr = q3 - q1;
+  const loF = q1 - 1.5*iqr, hiF = q3 + 1.5*iqr; let lo = med, hi = med; const out = [];
+  for(const x of s){ if(x < loF || x > hiF) out.push(x); else { if(x < lo) lo = x; if(x > hi) hi = x; } }
+  return {n, q1, med, q3, lo, hi, out, min:s[0], max:s[n-1]};
+};
+// on a log axis: same, on log10 values, returned in original units
+S.boxLog = v => { const b = S.box(v.filter(x=>x > 0).map(Math.log10)); if(!b) return null; const e = x=>Math.pow(10, x); return {n:b.n, q1:e(b.q1), med:e(b.med), q3:e(b.q3), lo:e(b.lo), hi:e(b.hi), out:b.out.map(e), min:e(b.min), max:e(b.max)}; };
+
+root.WQStats = S;
+if(typeof module !== 'undefined' && module.exports) module.exports = S;
+})(typeof window !== 'undefined' ? window : globalThis);

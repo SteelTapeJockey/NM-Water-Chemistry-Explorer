@@ -793,6 +793,7 @@ function showTab(tab){
   if(tab === 'systems') dwEnsure();
   if(tab === 'wqp') wqpOpen();
   if(tab === 'data') setTimeout(renderDrawer, 0);
+  if(g === 'right' && window.WQA) WQA.onTab(tab);
 }
 document.querySelectorAll('.tab-btn').forEach(b=>b.addEventListener('click', ()=>showTab(b.dataset.tab)));
 const drawerHidden = () => !$('tab-data').classList.contains('active');
@@ -994,6 +995,11 @@ function drawPiper(){
   const W = box.clientWidth, H = box.clientHeight; if(!W || !H) return;
   const dpr = window.devicePixelRatio || 1; cv.width = W*dpr; cv.height = H*dpr;
   const ctx = cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
+  const G = piperFrame(ctx, W, H);
+  piperPoints(ctx, G);
+}
+// the empty diagram: background, grid, outlines and labels; returns the geometry for piperPts
+function piperFrame(ctx, W, H){
   ctx.fillStyle = cssVar('--surface-1'); ctx.fillRect(0,0,W,H);
   const G = piperGeom(W, H), ink = cssVar('--ink-2'), grid = cssVar('--border'), font = cssVar('--font-ui');
   const P = (ca,mg,nak,alk,cl,so4)=>piperPts(G, {ca,mg,nak,alk,cl,so4});
@@ -1026,7 +1032,9 @@ function drawPiper(){
   lab('SO₄ + Cl', P(100,0,0,50,50,0).d, 'right', -8, 0); lab('Ca + Mg', P(50,0,50,0,100,0).d, 'left', 8, 0);
   ctx.font = '10px ' + cssVar('--font-mono'); ctx.fillStyle = cssVar('--muted');
   lab('% meq/L', [G.ox + G.s + G.g/2, G.oy], 'center', 0, -4);
-  // points
+  return G;
+}
+function piperPoints(ctx, G){
   const pts = SCOPE.filter(w=>w.pip);
   const colOf = state.piperColor === 'facies' ? (w=>facColor(w.fac)) : (w=>{ const c = valueClass(w); return c ? c[1] : cssVar('--c-none'); });
   const zOf = state.piperColor === 'facies' ? (()=>0) : (w=>{ const c = valueClass(w); return c ? c[0] : -1; });
@@ -1240,14 +1248,14 @@ $('help-modal').addEventListener('click', e=>{ if(e.target.id === 'help-modal') 
     const saved = +ls.get(key); if(saved) sb.style.width = Math.max(min, Math.min(max(), saved)) + 'px';
     h.addEventListener('pointerdown', e=>{ on = true; sx = e.clientX; sw = sb.offsetWidth; h.classList.add('on'); h.setPointerCapture(e.pointerId); });
     h.addEventListener('pointermove', e=>{ if(!on) return; sb.style.width = Math.max(min, Math.min(max(), sw + dir*(e.clientX - sx))) + 'px'; map.invalidateSize({pan:false}); });
-    const end = ()=>{ if(!on) return; on = false; h.classList.remove('on'); ls.set(key, sb.offsetWidth); map.invalidateSize(); if(panelId === 'rightbar') renderDrawer(); };
+    const end = ()=>{ if(!on) return; on = false; h.classList.remove('on'); ls.set(panelId === 'rightbar' && $('tab-analysis').classList.contains('active') ? 'wq-right-wa' : key, sb.offsetWidth); if(panelId === 'rightbar' && window.WQA) WQA.onResize(); map.invalidateSize(); if(panelId === 'rightbar') renderDrawer(); };
     h.addEventListener('pointerup', end); h.addEventListener('pointercancel', end);
     h.addEventListener('dblclick', ()=>{ sb.style.width = ''; ls.set(key, ''); map.invalidateSize(); if(panelId === 'rightbar') renderDrawer(); });
   }
   sideResize('sidebar', 'sidebar-resize', 1, 260, 'wq-left-w', 620);
   sideResize('rightbar', 'rightbar-resize', -1, 300, 'wq-right-w2', 900);   // new key: the old right panel was narrower
 })();
-let rT = null; window.addEventListener('resize', ()=>{ clearTimeout(rT); rT = setTimeout(()=>{ if(state.dtab === 'piper' && !drawerHidden()) drawPiper(); }, 120); });
+let rT = null; window.addEventListener('resize', ()=>{ clearTimeout(rT); rT = setTimeout(()=>{ if(state.dtab === 'piper' && !drawerHidden()) drawPiper(); if(window.WQA) WQA.onResize(); }, 120); });
 
 /* ==================================================================== */
 /* 13. Water Quality Portal: pull an area's results and merge them      */
@@ -2696,12 +2704,13 @@ async function xpWeaver(p, out, say){
   }
   return n;
 }
-async function xpWqp(p, out, say){
+async function xpWqp(p, out, say, opt){
+  opt = opt || {water:$('xp-wqp-water').checked, gw:$('xp-wqp-gw').checked};
   const q = new URLSearchParams();
   if(state.area) q.set('bBox', state.area.bb.map(v=>(+v).toFixed(4)).join(',')); else q.set('statecode', 'US:35');
   for(const c of p.wqp) q.append('characteristicName', c);
-  if($('xp-wqp-water').checked) q.set('sampleMedia', 'Water');
-  if($('xp-wqp-gw').checked){ q.append('siteType', 'Well'); q.append('siteType', 'Spring'); }
+  if(opt.water) q.set('sampleMedia', 'Water');
+  if(opt.gw){ q.append('siteType', 'Well'); q.append('siteType', 'Spring'); }
   q.set('mimeType', 'csv'); q.set('zip', 'no');
   const table = async kind => { const t = await (await apiFetch(WQP_BASE + '/' + kind + '/search?' + q, 3)).text(); const rows = WQPCore.parseCsv(t); const ix = rows.length ? Object.fromEntries(rows[0].map((h, i)=>[h, i])) : {}; return {rows, g:(r, k)=>ix[k] == null ? '' : (r[ix[k]] || '')}; };
   say(p.label + ' · Water Quality Portal: sites…');
@@ -3001,6 +3010,26 @@ $('xp-none').onclick = ()=>{ document.querySelectorAll('#xp-params input').forEa
 document.querySelector('.tab-btn[data-tab="export"]').addEventListener('click', xpAvail);
 xpAvail();
 
+// Pull every chosen parameter from the chosen sources for the selected area, add county, watershed and aquifer, and remove duplicates.
+// Shared by Export samples and the Analysis tab. src: {useW, useQ, useC, wqp:{water, gw}}
+async function xpCollect(ps, src, say){
+  const {useW, useQ, useC} = src, all = [], log = [];
+  if((useW || useC) && !DW){ say('Loading public water system sources from NMED…'); try{ await dwEnsure(); }catch(e){ log.push(['NMED source list', 'failed: ' + e.message + ' (system names and CCR rows are missing)']); } }
+  for(const p of ps){
+    const jobs = [['Weaver API', useW && p.weaver, ()=>xpWeaver(p, all, say)], ['Water Quality Portal', useQ, ()=>xpWqp(p, all, say, src.wqp)], ['Consumer Confidence Reports', useC && p.ccr, async ()=>xpCcr(p, all)]];
+    for(const [name, on, fn] of jobs){
+      if(!on){ if((name === 'Weaver API' && useW) || (name !== 'Water Quality Portal' && useC && name !== 'Weaver API')) log.push([p.label + ' · ' + name, 'no data for this parameter']); continue; }
+      try{ const n = await fn(); log.push([p.label + ' · ' + name, n]); }catch(e){ log.push([p.label + ' · ' + name, 'failed: ' + e.message]); }
+    }
+  }
+  say('Adding county, watershed and aquifer…');
+  await new Promise(r=>setTimeout(r, 30));
+  for(const r of all){ const L_ = xpLocate(r.latitude, r.longitude); r.county = L_.county; r.huc8 = L_.huc8; r.huc8_name = L_.huc8_name; r.aquifer = L_.aquifer; }
+  say('Removing duplicates…'); await new Promise(r=>setTimeout(r, 30));
+  const ccr = all.filter(r=>r.record_type !== 'sample'), solid = all.filter(r=>r.record_type === 'sample' && XP_SOLID.test(r.unit || ''));
+  const dd = xpRemoveDuplicates(all.filter(r=>r.record_type === 'sample' && !XP_SOLID.test(r.unit || '')));
+  return {all, log, ccr, solid, samples:dd.kept, removed:dd.removed};
+}
 $('xp-go').onclick = async ()=>{
   if(xpBusy) return;
   const ps = xpChosen(); if(!ps.length) return;
@@ -3008,22 +3037,8 @@ $('xp-go').onclick = async ()=>{
   if(!useW && !useQ && !useC){ toast('Pick at least one source.'); return; }
   xpBusy = true; $('xp-go').disabled = true;
   const say = t => { $('xp-status').textContent = t; };
-  const all = [], log = [];
   try{
-    if((useW || useC) && !DW){ say('Loading public water system sources from NMED…'); try{ await dwEnsure(); }catch(e){ log.push(['NMED source list', 'failed: ' + e.message + ' (system names and CCR rows are missing)']); } }
-    for(const p of ps){
-      const jobs = [['Weaver API', useW && p.weaver, ()=>xpWeaver(p, all, say)], ['Water Quality Portal', useQ, ()=>xpWqp(p, all, say)], ['Consumer Confidence Reports', useC && p.ccr, async ()=>xpCcr(p, all)]];
-      for(const [name, on, fn] of jobs){
-        if(!on){ if((name === 'Weaver API' && useW) || (name !== 'Water Quality Portal' && useC && name !== 'Weaver API')) log.push([p.label + ' · ' + name, 'no data for this parameter']); continue; }
-        try{ const n = await fn(); log.push([p.label + ' · ' + name, n]); }catch(e){ log.push([p.label + ' · ' + name, 'failed: ' + e.message]); }
-      }
-    }
-    say('Adding county, watershed and aquifer…');
-    await new Promise(r=>setTimeout(r, 30));
-    for(const r of all){ const L_ = xpLocate(r.latitude, r.longitude); r.county = L_.county; r.huc8 = L_.huc8; r.huc8_name = L_.huc8_name; r.aquifer = L_.aquifer; }
-    say('Removing duplicates…'); await new Promise(r=>setTimeout(r, 30));
-    const ccr = all.filter(r=>r.record_type !== 'sample'), solid = all.filter(r=>r.record_type === 'sample' && XP_SOLID.test(r.unit || ''));
-    const dd = xpRemoveDuplicates(all.filter(r=>r.record_type === 'sample' && !XP_SOLID.test(r.unit || ''))), samples = dd.kept, removed = dd.removed, nDup = removed.length;
+    const {all, log, ccr, solid, samples, removed} = await xpCollect(ps, {useW, useQ, useC}, say), nDup = removed.length;
     const whyCount = {}; for(const r of removed) whyCount[r.__why] = (whyCount[r.__why] || 0) + 1;
     const byDate = (a, b)=>a.parameter.localeCompare(b.parameter) || a.source.localeCompare(b.source) || String(a.site_id).localeCompare(String(b.site_id)) || String(a.sample_date || a.sample_year || '').localeCompare(String(b.sample_date || b.sample_year || ''));
     samples.sort(byDate); ccr.sort(byDate); solid.sort(byDate);
@@ -3094,6 +3109,7 @@ function update(){
   wqpBtnLabel();
   if(pubOn.size){ pubAreaSync(); pubRender(); renderPubLegend(); }
   try{ xpAvail(); }catch(e){}
+  try{ if(window.WQA) WQA.onUpdate(); }catch(e){ console.warn('Analysis tab', e); }
   renderAnalyteList(); redrawPoints(); if(DW && $('dw-color-ccr').checked) dwRedraw(); renderLegend(); renderDrawer(); renderSystems();
   $('dw-color-lbl').textContent = state.noAnalyte ? 'Color sources by their system\'s CCR result (pick an analyte first)' : 'Color sources by their system\'s CCR ' + AN[state.analyte].name.toLowerCase();
 }
@@ -3116,6 +3132,7 @@ lp.addEventListener('click', async ()=>{ await idbDel(CACHE_KEY); location.reloa
 
 renderSources();
 $('colorby-select').value = state.colorBy;
+if(window.WQA) WQA.init({state, AN, ANALYTES, STD_LABEL, XP_PARAMS, XP_BY, xpCollect, inArea, map, $, esc, ls, cssVar, toast, downloadCsv, slug, showTab, piperFrame, piperPts, facColor, FACIES_ORDER, openWell, byKey, getTheme:()=>theme});
 update();
 bootUI.done();
 setTimeout(()=>map.invalidateSize(), 50);

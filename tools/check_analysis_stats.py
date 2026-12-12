@@ -1,0 +1,118 @@
+"""Checks js/analysis-stats.js against scipy, lifelines and pymannkendall on random data.
+python3 tools/check_analysis_stats.py      (needs node, numpy, scipy, lifelines, pymannkendall)"""
+import json, subprocess, sys, os, numpy as np, scipy.stats as st, pymannkendall as pmk
+from lifelines import KaplanMeierFitter
+HERE = os.path.dirname(os.path.abspath(__file__)); JS = os.path.join(HERE, '..', 'js', 'analysis-stats.js')
+rng = np.random.default_rng(7); cases = []
+def js(calls):
+    src = "const S=require(%r);const C=%s;const out=C.map(c=>{const f=c[0],a=c[1];if(f==='km'){const k=S.kaplanMeier(a);return {cdf:k.cdf,R:k.R,med:k.q(.5),mean:k.mean};}if(f==='mk'){return Array.isArray(a[0]) ? S.mannKendall(a[0],a[1],a[2]) : S.mannKendall(a);}if(f==='sk'){return S.seasonalKendall(a);}return S[f](...a);});console.log(JSON.stringify(out));" % (JS, json.dumps(calls))
+    return json.loads(subprocess.run(['node', '-e', src], capture_output=True, text=True, check=True).stdout)
+fails = []
+def close(name, a, b, tol=1e-6):
+    ok = (a is None and b is None) or (a is not None and b is not None and abs(a - b) <= tol*max(1, abs(b)))
+    if not ok: fails.append((name, a, b))
+# 1. distributions
+calls, ref = [], []
+for z in [0.1, 1, 1.96, 3, 5, 8]: calls.append(['normP2', [z]]); ref.append(2*st.norm.sf(z))
+for x, df in [(0.5, 1), (3.84, 1), (10, 3), (30, 10), (100, 40)]: calls.append(['chi2P', [x, df]]); ref.append(st.chi2.sf(x, df))
+for t, df in [(0.5, 3), (2.0, 10), (4.5, 30), (8, 100)]: calls.append(['tP2', [t, df]]); ref.append(2*st.t.sf(t, df))
+for (c, a), r in zip(calls, js(calls)): pass
+for (c, r0), r in zip(zip(calls, ref), js(calls)): close('%s%s' % (c[0], c[1]), r, r0, 2e-6)
+# 2. Mann-Kendall, uncensored, with ties, real times
+calls, refs = [], []
+for k in range(25):
+    n = int(rng.integers(6, 60)); t = np.sort(rng.uniform(1990, 2025, n)); y = np.round(rng.lognormal(0, .5, n) + rng.normal(0.02, .03)*(t - 1990), 1)
+    calls.append(['mk', [{'t': float(a), 'v': float(b), 'nd': False} for a, b in zip(t, y)]]); refs.append((t, y))
+for (t, y), r in zip(refs, js(calls)):
+    m = pmk.original_test(y)   # index-based test; S, var and p do not depend on spacing
+    close('mk S', r['S'], m.s); close('mk var', r['varS'], m.var_s); close('mk p', r['p'], m.p, 1e-5)
+    close('mk tau-b', r['tau'], st.kendalltau(t, y).statistic)
+    ts = st.theilslopes(y, t); close('sen slope', r['slope'], ts.slope); close('sen intercept', r['icpt'], ts.intercept, 1e-6); close('sen lower 95%', r['lo'], ts.low_slope); close('sen upper 95%', r['hi'], ts.high_slope)
+# 3. Mann-Kendall with non-detects: compare with the same test on re-censored data done in numpy
+calls, refs = [], []
+for k in range(15):
+    n = int(rng.integers(8, 40)); t = np.sort(rng.uniform(1990, 2025, n)); y = np.round(rng.lognormal(0, .7, n), 2)
+    dl = rng.choice([0.5, 1.0, 2.0], n); nd = y < dl; v = np.where(nd, dl, y)
+    if k % 4 == 0: nd[0] = True; v[0] = 999.0   # a limit above every detection (unit error)
+    calls.append(['mk', [{'t': float(a), 'v': float(b), 'nd': bool(c)} for a, b, c in zip(t, v, nd)]]); refs.append((t, v, nd))
+for (t, v, nd), r in zip(refs, js(calls)):
+    if (~nd).any():
+        keep = ~(nd & (v > v[~nd].max())); close('dropped', r['nDrop'], int((~keep).sum()), 0); t, v, nd = t[keep], v[keep], nd[keep]
+    L = v[nd].max() if nd.any() else None
+    yy = v.copy() if L is None else np.where(nd | (v < L), -1e9, v)
+    m = pmk.original_test(yy); close('cen mk S', r['S'], m.s); close('cen mk var', r['varS'], m.var_s); close('cen mk p', r['p'], m.p, 1e-5)
+    cen = (yy == -1e9).sum()
+    if cen*2 <= len(v): close('cen sen', r['slope'], st.theilslopes(np.where(yy == -1e9, L, v), t).slope)
+    else: close('cen sen not reported', r['slope'], None)
+# 4. seasonal Kendall vs an independent numpy version (quarters)
+def sk_ref(t, y):
+    q = np.minimum(3, np.floor((t - np.floor(t))*4)); S = V = 0; used = 0
+    for g in range(4):
+        yy = y[q == g]
+        if len(yy) < 2: continue
+        used += 1; m = pmk.original_test(yy); S += m.s; V += m.var_s
+    if used < 2: return None
+    z = (S - np.sign(S))/np.sqrt(V) if S else 0; return S, V, 2*st.norm.sf(abs(z))
+calls, refs = [], []
+for k in range(15):
+    n = int(rng.integers(10, 50)); t = np.sort(rng.uniform(1995, 2025, n)); y = np.round(rng.normal(10, 2, n) + .05*(t - 1995), 1)
+    calls.append(['sk', [{'t': float(a), 'v': float(b), 'nd': False} for a, b in zip(t, y)]]); refs.append(sk_ref(t, y))
+for ref, r in zip(refs, js(calls)):
+    if ref is None: close('sk none', r, None); continue
+    close('sk S', r['S'], ref[0]); close('sk var', r['varS'], ref[1]); close('sk p', r['p'], ref[2], 1e-5)
+# 5. Kaplan-Meier vs lifelines left-censoring fit
+calls, refs = [], []
+for k in range(12):
+    n = int(rng.integers(10, 80)); y = np.round(rng.lognormal(0, 1, n), 2); dl = rng.choice([0.3, 0.6, 1.0, 1.5], n); nd = y < dl; v = np.where(nd, dl, y)
+    if nd.all(): continue
+    calls.append(['km', [{'v': float(a), 'nd': bool(b)} for a, b in zip(v, nd)]]); refs.append((v, nd))
+for (v, nd), r in zip(refs, js(calls)):
+    kmf = KaplanMeierFitter().fit_left_censoring(v, ~nd); cd = kmf.cumulative_density_
+    for p in r['cdf']:
+        Fl = float(cd[cd.index <= p['x'] + 1e-12].iloc[-1, 0]); close('km F(%g)' % p['x'], p['F'], Fl, 1e-9)
+    lowest = min(p['x'] for p in r['cdf']); Fbelow = cd[cd.index < lowest - 1e-12]; close('km R', r['R'], float(Fbelow.iloc[-1, 0]) if len(Fbelow) else 0.0, 1e-9)
+# 6. Kruskal-Wallis and Spearman vs scipy (uncensored with ties; censored as one tie at the bottom)
+calls, refs = [], []
+for k in range(15):
+    g = [np.round(rng.lognormal(m, .6, int(rng.integers(4, 30))), 1) for m in rng.uniform(0, 1, int(rng.integers(2, 6)))]
+    cen = k % 3 == 0
+    G = [[{'v': float(x), 'nd': bool(cen and x < 1.2)} for x in a] for a in g]
+    if cen: G[0].append({'v': 999.0, 'nd': True})
+    calls.append(['kruskal', [G]])
+    allv = [o for a in G for o in a]; mx = max([o['v'] for o in allv if not o['nd']], default=None)
+    G2 = [[o for o in a if not (mx is not None and o['nd'] and o['v'] > mx)] for a in G]; G2 = [a for a in G2 if a]
+    allv = [o for a in G2 for o in a]; L = max([o['v'] for o in allv if o['nd']], default=None)
+    refs.append([np.array([-1e9 if (L is not None and (o['nd'] or o['v'] < L)) else o['v'] for o in a]) for a in G2])
+for ref, r in zip(refs, js(calls)):
+    h = st.kruskal(*ref); close('kw H', r['H'], h.statistic, 1e-9); close('kw p', r['p'], h.pvalue, 1e-6)
+calls, refs = [], []
+for k in range(15):
+    n = int(rng.integers(6, 120)); x = np.round(rng.normal(0, 1, n), 1); y = np.round(x*rng.uniform(-1, 1) + rng.normal(0, 1, n), 1)
+    calls.append(['spearman', [[{'v': float(a), 'nd': False} for a in x], [{'v': float(b), 'nd': False} for b in y]]]); refs.append(st.spearmanr(x, y))
+for ref, r in zip(refs, js(calls)): close('sp rho', r['rho'], ref.statistic, 1e-9); close('sp p', r['p'], ref.pvalue, 1e-6)
+# 7. quantiles
+calls, refs = [], []
+for k in range(10):
+    v = rng.lognormal(0, 1, int(rng.integers(1, 50))); 
+    for p in [.1, .25, .5, .75, .9]: calls.append(['quantile', [sorted(v.tolist()), p]]); refs.append(np.quantile(v, p))
+for ref, r in zip(refs, js(calls)): close('quantile', r, ref, 1e-12)
+# 8. user cap: Kruskal-Wallis and Mann-Kendall with a cap equal the uncapped test on data without the non-detects above the cap
+calls, refs = [], []
+for k in range(10):
+    g = [np.round(rng.lognormal(m, .8, int(rng.integers(6, 30))), 2) for m in rng.uniform(0, 1, 3)]
+    G = [[{'v': float(x if x >= .8 else rng.choice([.8, 1.5, 3.0])), 'nd': bool(x < .8)} for x in a] for a in g]
+    cap = 1.5; calls.append(['kruskal', [G, cap]]); calls.append(['kruskal', [[[o for o in a if not (o['nd'] and o['v'] > cap)] for a in G]]])
+res = js(calls)
+for i in range(0, len(res), 2):
+    if res[i] is None and res[i+1] is None: continue
+    close('cap kw H', res[i]['H'], res[i+1]['H'], 1e-12); close('cap kw p', res[i]['p'], res[i+1]['p'], 1e-12)
+calls = []
+for k in range(10):
+    n = 20; t_ = np.sort(rng.uniform(1990, 2025, n)); y = np.round(rng.lognormal(0, .7, n), 2); dl = rng.choice([.5, 1.0, 2.0], n); nd = y < dl; v = np.where(nd, dl, y)
+    P = [{'t': float(a), 'v': float(b), 'nd': bool(c)} for a, b, c in zip(t_, v, nd)]
+    calls.append(['mk', [P, .05, 1.0]]); calls.append(['mk', [[o for o in P if not (o['nd'] and o['v'] > 1.0)], .05]])
+res = js(calls)
+for i in range(0, len(res), 2): close('cap mk S', res[i]['S'], res[i+1]['S'], 0); close('cap mk p', res[i]['p'], res[i+1]['p'], 1e-12)
+print('FAILED %d' % len(fails) if fails else 'all checks passed')
+for f in fails[:30]: print(f)
+sys.exit(1 if fails else 0)
