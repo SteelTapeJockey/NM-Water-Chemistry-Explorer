@@ -48,6 +48,27 @@ for par, fn in [('Arsenic', 'trends_arsenic.csv'), ('Nitrate', 'trends_nitrate.c
         if x is None: fails.append((par + ' site not in reference', r.site_id)); continue
         close(par + ' n ' + r.site_id, r.sample_dates, x[0], 0); close(par + ' S ' + r.site_id, r.mann_kendall_S, x[1], 0); close(par + ' var ' + r.site_id, r.var_S, x[2])
         close(par + ' p ' + r.site_id, r.p_value, x[3], 1e-6); close(par + ' slope ' + r.site_id, r.sen_slope_per_year, x[4], 1e-6); close(par + ' censored ' + r.site_id, r.censored_after_recensoring, x[5], 0); close(par + ' inflation ' + r.site_id, r.variance_inflation_hamed_rao, x[6], 1e-9)
+    # regional Kendall with covariance between sites (independent numpy version)
+    if len(T) >= 2:
+        cols = []
+        for sid in T.site_id:
+            g = S[(S.parameter == par) & (S.site_id == sid)]; ser = series(g)
+            tt = np.array([a for a, _, _ in ser]); vv = np.array([b for _, b, _ in ser]); nn = np.array([c for _, _, c in ser])
+            if (~nn).any(): keep = ~(nn & (vv > vv[~nn].max())); tt, vv, nn = tt[keep], vv[keep], nn[keep]
+            yr = np.floor(tt).astype(int); val = {}
+            for y in np.unique(yr):
+                m_ = yr == y; det = vv[m_ & ~nn]; val[y] = (np.median(det), False) if len(det) else (vv[m_].min(), True)
+            Ls = [x for x, c in val.values() if c]; L = max(Ls) if Ls else None
+            col = {y: (-1e12 if (L is not None and (c or x < L)) else x) for y, (x, c) in val.items()}
+            if len(col) >= 2: cols.append(col)
+        ys = sorted({y for c in cols for y in c}); M = np.array([[c.get(y, np.nan) for c in cols] for y in range(ys[0], ys[-1] + 1)]); M = M[~np.all(np.isnan(M), axis=1)]
+        n_, c_ = M.shape; sg = lambda a, b: 0 if (np.isnan(a) or np.isnan(b)) else np.sign(a - b)
+        S0 = sum(sg(M[j, g], M[i, g]) for g in range(c_) for i in range(n_) for j in range(i+1, n_))
+        Rk = [[(n_ + 1 + sum(sg(M[j, g], M[i, g]) for i in range(n_)))/2 for j in range(n_)] for g in range(c_)]
+        Vi = sum(pmk.original_test(M[:, g][~np.isnan(M[:, g])]).var_s for g in range(c_))
+        cv = sum(2*(sum(sg(M[j, g], M[i, g])*sg(M[j, h], M[i, h]) for i in range(n_) for j in range(i+1, n_)) + 4*sum(Rk[g][j]*Rk[h][j] for j in range(n_)) - n_*(n_+1)**2)/3 for g in range(c_) for h in range(g+1, c_))
+        V = max(Vi, Vi + cv); z = (S0 - np.sign(S0))/np.sqrt(V) if S0 else 0
+        close(par + ' regional S', T.regional_S.iloc[0], S0, 0); close(par + ' regional var', T.regional_var_correlated.iloc[0], V, 1e-9); close(par + ' regional p', T.regional_p_correlated.iloc[0], 2*st.norm.sf(abs(z)), 1e-9)
     q = st.false_discovery_control(T.p_value.values, method='bh')
     for (_, r), qq in zip(T.iterrows(), q): close(par + ' q ' + r.site_id, r.q_value_bh, qq, 1e-9)
 # ---- non-detects and standards (EPA)

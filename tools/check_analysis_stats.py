@@ -147,6 +147,33 @@ for k in range(10):
     df = pd.DataFrame({'v': np.concatenate(g), 'g': np.concatenate([[i]*len(a) for i, a in enumerate(g)])}); refs.append((sp.posthoc_dunn(df, val_col='v', group_col='g', p_adjust='holm'), sp.posthoc_dunn(df, val_col='v', group_col='g')))
 for (adj, raw), r in zip(refs, js(calls)):
     for d in r: close('dunn p', d['p'], raw.loc[d['a'], d['b']], 1e-9); close('dunn holm', d['padj'], adj.loc[d['a'], d['b']], 1e-9)
+# 13. covariance across blocks: complete matrices vs pymannkendall correlated_multivariate_test; gaps vs an independent numpy version
+def cov_ref(M):
+    n, c = M.shape; sgn = lambda a, b: 0 if (np.isnan(a) or np.isnan(b)) else np.sign(a - b)
+    Sg = [sum(sgn(M[j, g], M[i, g]) for i in range(n) for j in range(i+1, n)) for g in range(c)]
+    Rk = [[(n + 1 + sum(sgn(M[j, g], M[i, g]) for i in range(n)))/2 for j in range(n)] for g in range(c)]
+    var_ind = 0
+    for g in range(c):
+        col = M[:, g][~np.isnan(M[:, g])]
+        var_ind += pmk.original_test(col).var_s if len(col) >= 2 else 0
+    cov = 0
+    for g in range(c):
+        for h in range(g+1, c):
+            K = sum(sgn(M[j, g], M[i, g])*sgn(M[j, h], M[i, h]) for i in range(n) for j in range(i+1, n))
+            cov += 2*(K + 4*sum(Rk[g][j]*Rk[h][j] for j in range(n)) - n*(n+1)**2)/3
+    return sum(Sg), var_ind, var_ind + cov
+calls, refs = [], []
+for k in range(12):
+    n, c = int(rng.integers(5, 25)), int(rng.integers(2, 6)); common = rng.normal(0, 1, n)
+    M = np.round(common[:, None]*rng.uniform(0, 1.5) + rng.normal(0, 1, (n, c)) + .05*np.arange(n)[:, None], 6)
+    gaps = k % 2 == 1
+    if gaps: M[rng.uniform(0, 1, M.shape) < .25] = np.nan
+    calls.append(['covKendall', [[[None if np.isnan(v) else float(v) for v in row] for row in M]]])
+    refs.append((cov_ref(M), None if gaps else pmk.correlated_multivariate_test(M)))
+for (ref, pm), r in zip(refs, js(calls)):
+    close('cov S', r['S'], ref[0], 0); close('cov var independent', r['varInd'], ref[1], 1e-9); close('cov var correlated', r['varCor'], ref[2], 1e-9)
+    if pm is not None: close('cov vs pymannkendall S', r['S'], pm.s, 0); close('cov vs pymannkendall var', r['varCor'], pm.var_s, 1e-9)
+    V = max(ref[1], ref[2]); z = (ref[0] - np.sign(ref[0]))/np.sqrt(V) if ref[0] else 0; close('cov p', r['p'], 2*st.norm.sf(abs(z)), 1e-9)
 print('FAILED %d' % len(fails) if fails else 'all checks passed')
 for f in fails[:30]: print(f)
 sys.exit(1 if fails else 0)

@@ -218,6 +218,21 @@ S.mannKendall = (pts0, alpha, cap, opt) => {
   }
   return out;
 };
+// seasonal Kendall corrected for correlation between seasons (Hirsch and Slack 1984): one value per year and quarter (the median of
+// detected values, else the lowest limit), re-censored at the site's highest limit. Needs two quarters with values in 3+ years.
+S.seasonalKendallHS = (pts0, cap) => {
+  const pts = S.informative(pts0, cap).items; if(pts.length < 4) return null;
+  const cell = new Map(), years = new Set();
+  for(const p of pts){ const y = Math.floor(p.t), q = Math.min(3, Math.floor((p.t - y)*4)), key = y + '|' + q; years.add(y); (cell.get(key) || cell.set(key, []).get(key)).push(p); }
+  const val = new Map(); for(const [key, a] of cell){ const det = a.filter(p=>!p.nd); val.set(key, det.length ? {v:S.median(det.map(p=>p.v)), nd:false} : {v:Math.min(...a.map(p=>p.v)), nd:true}); }
+  let L = null; for(const x of val.values()) if(x.nd && (L == null || x.v > L)) L = x.v;
+  const ys = [...years].sort((a, b)=>a - b), y0 = ys[0], nY = ys[ys.length - 1] - y0 + 1;
+  const quarters = [0, 1, 2, 3].filter(q=>ys.filter(y=>val.has(y + '|' + q)).length >= 3);
+  if(quarters.length < 2 || nY < 3) return null;
+  const M = []; for(let i=0; i<nY; i++) M.push(quarters.map(q=>{ const x = val.get((y0 + i) + '|' + q); return !x ? null : (L != null && (x.nd || x.v < L)) ? -Infinity : x.v; }));
+  const r = S.covKendall(M); if(!r) return null;
+  return Object.assign(r, {seasons:quarters.length, slope:null, corrected:true});
+};
 // seasonal Kendall (Hirsch, Slack and Smith 1982): seasons are calendar quarters unless season() is given.
 // Needs at least two seasons with two or more values; covariance between seasons is ignored (no serial-correlation correction).
 S.seasonalKendall = (pts0, season, cap) => {
@@ -234,6 +249,51 @@ S.seasonalKendall = (pts0, season, cap) => {
   if(used < 2) return null;
   const z = zOf(s, v);
   return {S:s, varS:v, z, p:S.normP2(z), seasons:used, slope:rc.nCen*2 <= pts.length && sl.length ? S.median(sl) : null};
+};
+
+/* ---- Kendall tests across correlated blocks (seasons of one site, or sites of a region) ---- */
+// M: rows = years in order, columns = blocks; cells are a number, -Infinity (censored: one tie below every detection), or null (missing).
+// S = sum of the blocks' Mann-Kendall S. Covariance between blocks g and h (Hirsch and Slack 1984; Dietz and Killeen 1981):
+//   (K_gh + 4 * sum_j R_jg R_jh - n(n+1)^2) / 3, K_gh = sum over year pairs of sgn(dx_g * dx_h), R_jg = (n + 1 + sum_i sgn(x_jg - x_ig)) / 2,
+// with sgn = 0 where a value is missing. Each block's own variance is its tie-corrected var(S). Returns S, the variance with and
+// without the covariances, and p from the larger of the two, so the correction never makes the test more confident.
+S.covKendall = M => {
+  const n = M.length, c = n ? M[0].length : 0;
+  if(n < 3 || c < 1) return null;
+  const P = n*(n - 1)/2, sg = [], R = [], Sb = [], Vb = [];
+  const sgn = (a, b) => (a == null || b == null) ? 0 : a > b ? 1 : a < b ? -1 : 0;
+  for(let g=0; g<c; g++){
+    const v = new Int8Array(P); let k = 0, s = 0;
+    for(let i=0; i<n - 1; i++) for(let j=i+1; j<n; j++){ const x = sgn(M[j][g], M[i][g]); v[k++] = x; s += x; }
+    sg.push(v); Sb.push(s);
+    const r = new Float64Array(n); for(let j=0; j<n; j++){ let t = 0; for(let i=0; i<n; i++) t += sgn(M[j][g], M[i][g]); r[j] = (n + 1 + t)/2; } R.push(r);
+    const col = []; for(let j=0; j<n; j++) if(M[j][g] != null) col.push(M[j][g]);
+    Vb.push(col.length >= 2 ? mkCore(col).V : 0);
+  }
+  let S0 = 0, Vind = 0; for(let g=0; g<c; g++){ S0 += Sb[g]; Vind += Vb[g]; }
+  let cov = 0;
+  for(let g=0; g<c; g++) for(let h=g+1; h<c; h++){
+    const a = sg[g], b = sg[h]; let K = 0; for(let k=0; k<P; k++) K += a[k]*b[k];
+    let rr = 0; const ra = R[g], rb = R[h]; for(let j=0; j<n; j++) rr += ra[j]*rb[j];
+    cov += 2*(K + 4*rr - n*(n + 1)*(n + 1))/3;
+  }
+  const Vcor = Vind + cov, V = Math.max(Vind, Vcor), z = zOf(S0, V);
+  return {S:S0, varInd:Vind, varCor:Vcor, varS:V, z, p:S.normP2(z), pInd:S.normP2(zOf(S0, Vind)), blocks:c, years:n, blockS:Sb};
+};
+
+// regional Kendall test (Helsel and Frans 2006): sites as blocks, one value per site and year (median of detected, else the lowest
+// limit), each site re-censored at its own highest limit; covariance between sites as in covKendall. series: [[{t, v, nd}...] per site]
+S.regionalKendall = (series, cap) => {
+  const cols = series.map(pts=>{
+    const by = new Map(); for(const p of S.informative(pts, cap).items){ const y = Math.floor(p.t); (by.get(y) || by.set(y, []).get(y)).push(p); }
+    const val = new Map(); for(const [y, a] of by){ const det = a.filter(p=>!p.nd); val.set(y, det.length ? {v:S.median(det.map(p=>p.v)), nd:false} : {v:Math.min(...a.map(p=>p.v)), nd:true}); }
+    let L = null; for(const x of val.values()) if(x.nd && (L == null || x.v > L)) L = x.v;
+    const out = new Map(); for(const [y, x] of val) out.set(y, (L != null && (x.nd || x.v < L)) ? -Infinity : x.v); return out;
+  }).filter(m=>m.size >= 2);
+  if(cols.length < 2) return null;
+  let lo = Infinity, hi = -Infinity; for(const m of cols) for(const y of m.keys()){ if(y < lo) lo = y; if(y > hi) hi = y; }
+  const M = []; for(let y=lo; y<=hi; y++){ const row = cols.map(m=>m.has(y) ? m.get(y) : null); if(row.some(v=>v != null)) M.push(row); }
+  return S.covKendall(M);
 };
 
 /* ---- Kaplan-Meier for left-censored data ---- */
