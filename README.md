@@ -37,9 +37,11 @@ Everything else is fetched when you use the tool, and kept in the browser for 24
 
 - **Weaver API** (NM Unified Water Data API, `weaver-api.newmexicowaterdata.org`; the old Cloud Run address is tried if it fails): wells and their chemistry.
 - **Ocotillo API** (NMBGMR's own database, `ocotillo-api.newmexicowaterdata.org/ogcapi`): construction details and the latest trace-element and isotope results for NMBGMR wells, fetched when a well's popup opens.
+- **NMBGMR water-quality map service** (`maps.nmt.edu/.../Water/Water_Resources/MapServer/7`, rows where `DataSource` is NMBGMR): fluoride for NMBGMR wells, loaded at start-up. The Weaver API has no NMBGMR fluoride. This service has the latest result per well (2,260 wells, 109 non-detects), the same values as Ocotillo's minor chemistry. Non-detects count as 0, values are rounded to 4 significant figures, and an API value would win if the API ever adds one. These wells are tagged `nmb`, their sample history shows the one sample, and the fluoride export includes them with source "NMBGMR water-quality map service (latest sample per well)".
 - **Water Quality Portal** (USGS and EPA): sites and results.
-- **NMED**: drinking water sources and ten other layers.
-- **NM Office of the State Engineer**: points of diversion, water rights, well logs, districts.
+- **NMED**: drinking water sources and other layers, including mine facilities, leaking-tank releases with priority scores, surface-water quality stations, the 2026 impaired streams, lakes and subwatersheds, NPDES permits, landfills, Superfund sites and the DOE Oversight Bureau's Los Alamos, Sandia and WIPP monitoring locations.
+- **NM Office of the State Engineer**: points of diversion, water rights, well logs, districts, the statewide springs inventory and aquifer-test wells.
+- **Navajo Nation datasets** (NM Community Data Collaborative, ArcGIS Online): NURE hydrogeochemical samples (about 11,300, coloured by well, spring or stream), Navajo Nation wells and springs, and the Church Rock uranium monitoring (CRUMP) samples.
 - **EMNRD**: oil and gas wells, spills, facilities, mines, karst, burn severity, fire perimeters.
 - **NMT / NMBGMR**: Aquifer Mapping study areas.
 - **Counties** (Esri) and **HUC-8 watersheds** (USGS).
@@ -56,7 +58,7 @@ Everything else is fetched when you use the tool, and kept in the browser for 24
 Popups for NMBGMR wells (source `NMBGMR`) add two sections from the Ocotillo API, which match the Weaver API's NMBGMR well IDs (3,010 of 3,062 NMBGMR chemistry wells are in Ocotillo's well register):
 
 - **Well construction:** the formation the well is completed in (the NMBGMR code, with its name from the USGS aquifer-code list when the code is on it, about three quarters of wells), well and hole depth, casing diameter and depth, completion date, construction method, driller and pump. Completion dates of January 1 are shown as the year only: NM_Aquifer used January 1 when only the year was known (1,774 of 4,279 dates).
-- **Trace elements and isotopes** (collapsed): the most recent result for each analyte at the well, about 30 trace elements plus δ²H, δ¹⁸O, δ¹³C and carbon-14. These are mostly not in the Water Quality Portal: of the 1,882 NMBGMR wells with iron, 1,584 have no WQP iron site within 200 m, and the pattern is the same for the other elements and the isotopes. The Weaver API has no NMBGMR fluoride at all; Ocotillo has it for 2,643 wells. The section is in the popup only, not on the map or in exports, because Ocotillo has one value per analyte per well, not the sample history.
+- **Trace elements and isotopes** (collapsed): the most recent result for each analyte at the well, about 30 trace elements plus δ²H, δ¹⁸O, δ¹³C and carbon-14. These are mostly not in the Water Quality Portal: of the 1,882 NMBGMR wells with iron, 1,584 have no WQP iron site within 200 m, and the pattern is the same for the other elements and the isotopes. The Weaver API has no NMBGMR fluoride at all; Ocotillo has it for 2,643 wells, and the map uses NMBGMR's map service for it (see above). The section is in the popup only, not on the map or in exports, because Ocotillo has one value per analyte per well, not the sample history.
 
 ## Export samples tab
 

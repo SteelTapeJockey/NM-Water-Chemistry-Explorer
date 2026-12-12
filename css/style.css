@@ -402,3 +402,6 @@ table.data td .anm{font-family:var(--font-ui); font-weight:600; color:var(--ink-
   #live-pill{font-size:10.5px;}
 }
 @media (prefers-reduced-motion:reduce){ *{transition:none !important;} }
+
+/* line swatch for line layers (impaired streams) */
+.linesw{display:inline-block; width:14px; height:0; border-top:3px solid; vertical-align:middle; margin:0 1px;}

@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=2026-12-04">
+<link rel="stylesheet" href="css/style.css?v=2026-12-11">
 </head>
 <body>
 
@@ -434,7 +434,7 @@
   <div class="modal-card" id="help-card">
     <div class="modal-head"><h3 id="help-title">About the data</h3><div class="spacer"></div><button class="xbtn" id="help-close" aria-label="Close">✕</button></div>
     <div id="help-body">
-      <p>Every well and value comes from the <b>NM Unified Water Data API</b> (OGC API – Features) unless it is tagged <span class="tag-wqp">wqp</span>. On first load the explorer downloads the per-well summary collection for each analyte (<code>nm_&lt;analyte&gt;_summary</code>) and keeps a copy in this browser for 24 hours. Opening a well fetches its full sample history from <code>nm_&lt;analyte&gt;_timeseries</code>. NMBGMR well popups add construction details (formation, depths, casing, completion) and the most recent trace-element and isotope results from NMBGMR's <b>Ocotillo API</b> (<code>water_wells</code>, <code>minor_chemistry_wells</code>). Those results are shown only in the popup; they are not on the map or in exports.</p>
+      <p>Every well and value comes from the <b>NM Unified Water Data API</b> (OGC API – Features) unless it is tagged <span class="tag-wqp">wqp</span> or <span class="tag-wqp">nmb</span>. Fluoride at NMBGMR wells (tagged <span class="tag-wqp">nmb</span>) comes from NMBGMR's water-quality map service, because the API has no NMBGMR fluoride; that service publishes only the latest sample per well, with non-detects counted as 0. On first load the explorer downloads the per-well summary collection for each analyte (<code>nm_&lt;analyte&gt;_summary</code>) and keeps a copy in this browser for 24 hours. Opening a well fetches its full sample history from <code>nm_&lt;analyte&gt;_timeseries</code>. NMBGMR well popups add construction details (formation, depths, casing, completion) and the most recent trace-element and isotope results from NMBGMR's <b>Ocotillo API</b> (<code>water_wells</code>, <code>minor_chemistry_wells</code>). Those results are shown only in the popup; they are not on the map or in exports.</p>
       <h4>Standards used for coloring and exceedance counts</h4>
       <div id="help-std"></div>
       <ul>
@@ -643,6 +643,6 @@ var WQPCore = (function(){
 if(typeof module !== 'undefined') module.exports = WQPCore;
 </script>
 <script src="js/nm-water-methods.js"></script>
-<script src="js/app.js?v=2026-12-04"></script>
+<script src="js/app.js?v=2026-12-11"></script>
 </body>
 </html>

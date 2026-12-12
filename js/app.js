@@ -30,7 +30,8 @@ const STD_LABEL = {epa:'EPA drinking water', nm:'NM groundwater standard'};
 function builtIn(id){ if(window.NMWQ_DATA && window.NMWQ_DATA[id]) return window.NMWQ_DATA[id]; const el = document.getElementById(id); return el ? JSON.parse(el.textContent) : null; }
 const API_BASE = 'https://weaver-api.newmexicowaterdata.org';
 const API_PAGE = 10000;
-const CACHE_KEY = 'wq-summaries-v3', CACHE_TTL = 24*3600*1000;
+const NMB_F_URL = 'https://maps.nmt.edu/server/rest/services/Water/Water_Resources/MapServer/7';   // NMBGMR water-quality map service: fluoride
+const CACHE_KEY = 'wq-summaries-v4', CACHE_TTL = 24*3600*1000;
 // Weaver API's nitrate for NMBGMR is NMBGMR's "Nitrate (as N)" x 4.427 (as NO3) with unit mg/L; the explorer works in nitrate as N
 const WEAVER_NO3_PER_N = NMW.NO3_PER_N;   // 4.427
 const sleep = ms => new Promise(r=>setTimeout(r, ms));
@@ -163,6 +164,33 @@ async function loadFromApi(){
       }
     }catch(e){ console.warn('NMBGMR non-detects', a.key, e); failed.push(a.name + ' (NMBGMR non-detect check)'); }
   }), 3);
+  // Fluoride: the API has no NMBGMR fluoride. NMBGMR publishes its latest fluoride result per well (with the sample date and a
+  // "<" flag for non-detects) in its water-quality map service; the same values as Ocotillo's minor chemistry. Add those to the
+  // NMBGMR wells (matched by well ID; 16 wells the API doesn't list are added), unless the API ever supplies its own.
+  bootUI.set('Adding NMBGMR fluoride…', 0.99);
+  try{
+    let off = 0, added = 0, made = 0;
+    for(;;){
+      const r = await apiFetch(NMB_F_URL + '/query?' + new URLSearchParams({where:"DataSource='NMBGMR'", outFields:'POINT_ID,CollectionDate,F,F_Symbol,WellDepth,Latitude,Longitude', returnGeometry:'false', orderByFields:'OBJECTID', resultOffset:String(off), resultRecordCount:'2000', f:'json'}), 3);
+      const jj = await r.json(); if(jj.error) throw new Error(jj.error.message || 'map service error');
+      const fs = jj.features || [];
+      for(const f of fs){
+        const p = f.attributes || {}, id = String(p.POINT_ID || ''), v = +p.F;
+        if(!id || p.F == null || !isFinite(v) || !p.CollectionDate) continue;
+        const k = 'NMBGMR:' + id; let w = wells.get(k);
+        if(w && w.a.fluoride) continue;   // the API's own value wins
+        if(!w){
+          if(!isFinite(+p.Latitude) || !isFinite(+p.Longitude)) continue;
+          w = {k, source:'NMBGMR', id, name:id, lng:+p.Longitude, lat:+p.Latitude, elev:null, depth:p.WellDepth != null && +p.WellDepth > 0 ? +p.WellDepth : null, usgs:'', a:{}}; wells.set(k, w); made++;
+        }
+        const nd = String(p.F_Symbol || '').trim() === '<', raw = +v.toPrecision(4), x = nd ? 0 : raw, d = new Date(+p.CollectionDate).toISOString().slice(0, 10);
+        w.a.fluoride = {n:1, min:x, max:x, mean:x, last:x, d1:d, d2:d, nd:nd ? 1 : 0, raw, src:'nmbgmr-map'};
+        added++;
+      }
+      if(fs.length < 2000) break; off += fs.length;
+    }
+    console.info('NMBGMR fluoride: ' + added + ' wells (' + made + ' not in the API)');
+  }catch(e){ console.warn('NMBGMR fluoride', e); failed.push('Fluoride (NMBGMR map service)'); }
   return {wells:[...wells.values()], failed, t:Date.now()};
 }
 
@@ -236,6 +264,8 @@ function fmt(v, key){
 }
 const isWqp = (w, key) => !!(w.a[key] && w.a[key].src === 'wqp');
 const wqpTag = '<span class="tag-wqp" title="From the Water Quality Portal">wqp</span>';
+const nmbTag = '<span class="tag-wqp" title="From NMBGMR\'s water-quality map service: the latest sample only">nmb</span>';
+const srcTag = x => !x ? '' : x.src === 'wqp' ? wqpTag : x.src === 'nmbgmr-map' ? nmbTag : '';
 // quantile breaks for analytes without a standard (computed once per analyte + basis)
 const QCACHE = new Map();
 function qBreaks(key, basis){
@@ -485,7 +515,7 @@ function popupHtml(w){
   const rows = ANALYTES.filter(a=>w.a[a.key]).map(a=>{
     const x = w.a[a.key], s = a[state.std] ? a[state.std].v : null, v = val(w, a.key);
     const over = s != null && v != null && v > s;
-    return `<tr class="${a.key === state.analyte ? 'cur' : ''}"><td>${over ? '<span class="flag" style="background:var(--c-over)"></span>' : ''}${a.sym}${x.src === 'wqp' ? wqpTag : ''}</td><td class="v">${fmt(v)}</td><td class="v" style="color:var(--muted)">${x.n != null ? 'n=' + x.n : ''}</td><td class="v" style="color:var(--muted)">${x.d2 ? x.d2.slice(0,4) : ''}</td></tr>`;
+    return `<tr class="${a.key === state.analyte ? 'cur' : ''}"><td>${over ? '<span class="flag" style="background:var(--c-over)"></span>' : ''}${a.sym}${srcTag(x)}</td><td class="v">${fmt(v)}</td><td class="v" style="color:var(--muted)">${x.n != null ? 'n=' + x.n : ''}</td><td class="v" style="color:var(--muted)">${x.d2 ? x.d2.slice(0,4) : ''}</td></tr>`;
   }).join('');
   const meta = [w.depth != null ? fmt(w.depth) + ' ft deep' : 'depth unknown', w.fac ? w.fac : null, w.cbe != null ? 'CBE ' + w.cbe.toFixed(1) + '%' : null].filter(Boolean).join(' · ');
   return `<div class="pop"><h6>${esc(w.name)}</h6><div class="sub">${esc(w.source)} · ${esc(w.id)}${w.wqpOrg ? ' · ' + esc(w.wqpOrg) : ''}<br>${meta}</div>
@@ -1083,6 +1113,11 @@ function parseVal(raw, units, srcUnits){
 }
 async function fetchSeries(w, key){
   const ck = w.k + '|' + key; if(TS_CACHE.has(ck)) return TS_CACHE.get(ck);
+  const xs = w.a[key];
+  if(xs && xs.src === 'nmbgmr-map'){   // NMBGMR map service: only the latest sample is published
+    const one = [{d:xs.d2, raw:(xs.nd ? '<' : '') + xs.raw, v:xs.raw, nd:!!xs.nd, units:'mg/L', srcUnits:'mg/L', qual:xs.nd ? '<' : '', appr:'', note:'NMBGMR water-quality map service (latest sample only)'}];
+    TS_CACHE.set(ck, one); return one;
+  }
   const out = []; let offset = 0;
   for(;;){
     const j = await apiJson('/collections/nm_' + key + '_timeseries/items', {f:'json', limit:API_PAGE, offset, skipGeometry:'true', source:w.source, id:w.id});
@@ -1103,7 +1138,7 @@ function openWell(w){
   $('wm-chips').innerHTML = ANALYTES.map(a=>{
     const x = w.a[a.key], s = a[state.std] ? a[state.std].v : null;
     const over = x && s != null && x.max != null && x.max > s;
-    return `<button class="achip" data-wa="${a.key}" ${x ? '' : 'disabled'}><span class="s">${over ? '<span class="flag" style="background:var(--c-over)"></span>' : ''}${a.sym}${x && x.src === 'wqp' ? wqpTag : ''}</span><span class="v">${x ? fmt(x.last) + (x.n ? ' · n' + x.n : '') : 'none'}</span></button>`;
+    return `<button class="achip" data-wa="${a.key}" ${x ? '' : 'disabled'}><span class="s">${over ? '<span class="flag" style="background:var(--c-over)"></span>' : ''}${a.sym}${srcTag(x)}</span><span class="v">${x ? fmt(x.last) + (x.n ? ' · n' + x.n : '') : 'none'}</span></button>`;
   }).join('');
   $('well-modal').classList.remove('hidden');
   const k = w.a[state.analyte] ? state.analyte : (ANALYTES.find(a=>w.a[a.key]) || {}).key;
@@ -1128,7 +1163,7 @@ function renderSeries(){
   const det = rows.filter(r=>!r.nd && (!logy || r.v > 0)).map(r=>({x:decYr(r.d), y:r.v, r}));
   const nd = rows.filter(r=>r.nd && (!logy || r.v > 0)).map(r=>({x:decYr(r.d), y:r.v, r}));
   const ndN = wmRows.filter(r=>r.nd).length;
-  const srcNote = isWqp(w, key) ? 'Water Quality Portal (waterqualitydata.us), one value per sample date' : `<code>nm_${key}_timeseries</code>`;
+  const srcNote = isWqp(w, key) ? 'Water Quality Portal (waterqualitydata.us), one value per sample date' : w.a[key] && w.a[key].src === 'nmbgmr-map' ? 'NMBGMR water-quality map service, which publishes only the latest sample per well' : `<code>nm_${key}_timeseries</code>`;
   $('wm-foot').innerHTML = `${wmRows.length.toLocaleString()} ${a.name.toLowerCase()} samples` + (wmRows.length ? `, ${wmRows[0].d} to ${wmRows[wmRows.length-1].d}` : '') + (ndN ? ` · ${ndN} reported below the reporting limit (open triangles at the limit)` : '') + (s != null ? ` · ${STD_LABEL[state.std]}: ${fmt(s)} ${UNIT}` : ' · no drinking-water standard') + `. Source: ${srcNote}.`;
   if(!rows.length){ $('wm-status').classList.remove('hidden'); $('wm-status').textContent = 'No numeric samples returned for ' + a.name.toLowerCase() + ' at this well.'; return; }
   $('wm-status').classList.add('hidden');
@@ -2217,7 +2252,9 @@ function openDwPopup(s, group){
 // color = marker color; for polygons, by = field to color by and colors = value -> color.
 const NMED = 'https://mercator.env.nm.gov/server/rest/services/';
 const OSE = 'https://gis.ose.nm.gov/server_s/rest/services/';
-const EMNRD = 'https://gis.emnrd.nm.gov/arcgis/rest/services/';   // no CORS headers: read with JSONP (callback=) and Esri JSON
+const EMNRD = 'https://gis.emnrd.nm.gov/arcgis/rest/services/';
+const OSE_AGOL = 'https://services2.arcgis.com/qXZbWTdPDbTjl7Dy/arcgis/rest/services/';   // OSE/ISC hosted services (ArcGIS Online)
+const NNDC = 'https://services.arcgis.com/LGtNQDlIZBdntoA9/arcgis/rest/services/';      // NM Community Data Collaborative (Navajo Nation datasets)   // no CORS headers: read with JSONP (callback=) and Esri JSON
 const PUB_JSONP = /^https:\/\/gis\.emnrd\.nm\.gov\//i;
 // areaOnly: large layers load only inside the selected area's bounding box; other = color for values not in colors
 const PUB_LAYERS = [
@@ -2229,6 +2266,8 @@ const PUB_LAYERS = [
   {id:'ose-swpod', agency:'NM Office of the State Engineer', group:'Water rights (NMWRRS)', name:'Surface water points of diversion', url:OSE + 'Hosted/W2W_Surface_PODs/FeatureServer/1', title:'pod', by:'use', colors:{'IRR':'#10ac84', 'STK':'#a3cb38', 'MUN':'#8e44ad', 'DOM':'#2e86de', 'COM':'#fdcb6e'}, labels:{'IRR':'Irrigation', 'STK':'Livestock', 'MUN':'Municipal', 'DOM':'Domestic', 'COM':'Commercial'}, other:'#b2bec3', hide:/^(x_m|y_m|total_pod_div_cfd|updatedfields|updateremarks|recno|plss_located|source|perf|swl|scanned_welllog_link)$/i, alias:{pod:'POD number', use:'Use', total_pod_div_afy:'Diversion at this POD (ac-ft/yr)', welldepth_ft:'Well depth (ft)', perf_top_fbgs:'Top of perforations (ft bgs)', perf_bot_fbgs:'Bottom of perforations (ft bgs)', dtw_initial_ft:'Depth to water at completion (ft)', subbasin:'OSE basin', county:'County', podstatus:'POD status', finishdate:'Completion date', finishyear:'Completion year', logfiledate:'Well log filed', estimatedyield_gpm:'Estimated yield (gpm)', metered:'Metered', wr_count:'Water rights', waterrightfiles:'Water right file(s)', waterrightstatus:'Water right status', owners:'Owner(s)', wrdiversions_afy:'Water right diversion (ac-ft/yr)', pod_count_for_each_wr:'PODs per water right', nmwrrs_podsum_url:'NMWRRS POD summary', scanned_welllog_count:'Scanned well logs', scanned_welllog_link:'Scanned well log'}, color:'#00a8a8', blurb:'Diversion use, permitted amount, water right status'},
   {id:'ose-hydro', agency:'NM Office of the State Engineer', group:'Water rights (NMWRRS)', name:'Hydrographic survey boundaries', url:OSE + 'HydroSurvey/Hydrographic_Survey_Index/MapServer/0', title:'surveys', geom:'polygon', color:'#0984e3', blurb:'Adjudication survey areas, year completed, survey sheets'},
   {id:'ose-dist', agency:'NM Office of the State Engineer', group:'Administrative', name:'OSE district boundaries', url:OSE + 'Administrative/OSE_District_Boundary/MapServer/0', title:'name', geom:'polygon', color:'#636e72', blurb:'Water Rights Division districts (7)'},
+  {id:'ose-springs', agency:'NM Office of the State Engineer', group:'Springs and aquifer tests', name:'Springs (statewide inventory)', url:OSE_AGOL + 'NM_Springs/FeatureServer/0', title:'SiteName', color:'#00a8a8', blurb:'About 3,200 springs: county, quad, land unit, access and source'},
+  {id:'ose-aqtest', agency:'NM Office of the State Engineer', group:'Springs and aquifer tests', name:'Aquifer test wells', url:OSE_AGOL + 'OSE_Aquifer_Test_Wells_view_pub/FeatureServer/0', title:'OSE_POD_ID', color:'#2d6a8f', blurb:'About 3,450 wells with pumping-test records, by OSE POD'},
   {id:'nmed-gwdp', agency:'NM Environment Department', group:'Ground Water Quality Bureau', name:'Ground Water Discharge Permits', url:NMED + 'gwqb/ground_water_discharge_permits/FeatureServer/0', title:'FACILITY_NAME', color:'#b5476b', blurb:'Waste type, permitted discharge, depth to water'},
   {id:'nmed-dairy', agency:'NM Environment Department', group:'Ground Water Quality Bureau', name:'Dairies', url:NMED + 'gwqb/dairies/FeatureServer/0', title:'FACILITY_NAME', color:'#8a6d3b', blurb:'Permitted discharge, depth to water'},
   {id:'nmed-scp', agency:'NM Environment Department', group:'Ground Water Quality Bureau', name:'State Cleanup Program sites', url:NMED + 'gwqb/scp/FeatureServer/0', title:'NAME', color:'#c0392b', blurb:'Contaminants of concern, media impacted, depth to water'},
@@ -2236,8 +2275,20 @@ const PUB_LAYERS = [
   {id:'nmed-bf', agency:'NM Environment Department', group:'Ground Water Quality Bureau', name:'Brownfields', url:NMED + 'gwqb/brownfields/FeatureServer/0', title:'PROPERTY_NAME', color:'#6c7a89', blurb:'Nature of contamination, project history'},
   {id:'nmed-aum', agency:'NM Environment Department', group:'Ground Water Quality Bureau', name:'Abandoned uranium mines', url:NMED + 'gwqb/aum/FeatureServer/0', title:'NAME', color:'#d4a017', blurb:'Mining method, production years, reclamation'},
   {id:'nmed-aumill', agency:'NM Environment Department', group:'Ground Water Quality Bureau', name:'Abandoned uranium mills', url:NMED + 'gwqb/aum/FeatureServer/1', title:'MINE_NAME', color:'#9c6b00', blurb:'Mill process, capacity, history'},
+  {id:'nmed-minefac', agency:'NM Environment Department', group:'Ground Water Quality Bureau', name:'Mine facilities (discharge permits)', url:NMED + 'gwqb/mine_facilities/FeatureServer/0', title:'FACILITY_NAME', color:'#7d5a3c', blurb:'Mines with groundwater discharge permits (DP number, county)'},
   {id:'nmed-aqsens', agency:'NM Environment Department', group:'Ground Water Quality Bureau', name:'Aquifer sensitivity', url:NMED + 'gwqb/aquifer_sensitivity/FeatureServer/0', title:'SENSITIVITY', geom:'polygon', by:'SENSITIVITY', colors:{'Less':'#4f9d69', 'Mod':'#e3b23c', 'High':'#c0392b'}, labels:{'Mod':'Moderate'}, color:'#e3b23c', blurb:'Relative vulnerability of groundwater to contamination (Less, Moderate, High)'},
   {id:'nmed-lust', agency:'NM Environment Department', group:'Petroleum Storage Tank Bureau', name:'Leaking petroleum storage tank sites', url:NMED + 'pstb/leaking_petroleum_storage_tank_sites/FeatureServer/0', title:'RELEASE_NAME', color:'#e67e22', blurb:'Release status, nearby wells, aquifer quality'},
+  {id:'nmed-lustrel', agency:'NM Environment Department', group:'Petroleum Storage Tank Bureau', name:'Leaking tank releases (priority scores)', url:NMED + 'pstb/leaking_petroleum_storage_tank_releases_priority/FeatureServer/0', title:'RELEASE_NAME', color:'#d35400', blurb:'About 3,100 releases, each scored for aquifer quality and nearby private, municipal and irrigation wells'},
+  {id:'nmed-swqb-st', agency:'NM Environment Department', group:'Surface Water Quality Bureau', name:'Water quality stations', url:NMED + 'swqb/water_quality_stations/FeatureServer/0', title:'MLOC_NAME', color:'#1e88e5', blurb:'About 1,900 surface-water monitoring stations (assessment unit, HUC-12, waterbody type)'},
+  {id:'nmed-imp-st', agency:'NM Environment Department', group:'Surface Water Quality Bureau', name:'Impaired streams (2026 list)', url:NMED + 'swqb/impaired_waters_2026/FeatureServer/0', title:'WATER_NAME', geom:'line', color:'#c62828', blurb:'Stream reaches on the 2026 impaired-waters list; the record lists each impairment'},
+  {id:'nmed-imp-lk', agency:'NM Environment Department', group:'Surface Water Quality Bureau', name:'Impaired lakes (2026 list)', url:NMED + 'swqb/impaired_waters_2026/FeatureServer/1', title:'WATER_NAME', geom:'polygon', color:'#c62828', blurb:'Lakes and reservoirs on the 2026 impaired-waters list'},
+  {id:'nmed-imp-ws', agency:'NM Environment Department', group:'Surface Water Quality Bureau', name:'Impaired subwatersheds (2026 list)', url:NMED + 'swqb/impaired_waters_2026/FeatureServer/2', title:'WATER_NAME', geom:'polygon', color:'#ef9a9a', blurb:'Subwatershed assessment units on the 2026 impaired-waters list'},
+  {id:'nmed-npdes', agency:'NM Environment Department', group:'Surface Water Quality Bureau', name:'NPDES discharge permits (active)', url:NMED + 'swqb/npdes_permits/FeatureServer/0', title:'FACILITYNAME', color:'#5e35b1', blurb:'About 210 permitted discharges to surface water'},
+  {id:'nmed-landfill', agency:'NM Environment Department', group:'Solid Waste Bureau', name:'Landfills', url:NMED + 'swb/landfills/FeatureServer/0', title:'FACILITY_NAME', color:'#6d4c41', blurb:'Permitted landfills: type, permit, special wastes'},
+  {id:'nmed-doe-lanl', agency:'NM Environment Department', group:'DOE Oversight Bureau', name:'Los Alamos monitoring locations', url:NMED + 'doeob/doeob_mlocs/FeatureServer/2', title:'NAME', color:'#00838f', blurb:'About 825 NMED oversight sampling points (groundwater, surface water, sediment); locations only'},
+  {id:'nmed-doe-snl', agency:'NM Environment Department', group:'DOE Oversight Bureau', name:'Sandia monitoring locations', url:NMED + 'doeob/doeob_mlocs/FeatureServer/1', title:'NAME', color:'#00897b', blurb:'About 170 NMED oversight sampling points; locations only'},
+  {id:'nmed-doe-wipp', agency:'NM Environment Department', group:'DOE Oversight Bureau', name:'WIPP monitoring locations', url:NMED + 'doeob/doeob_mlocs/FeatureServer/3', title:'NAME', color:'#43a047', blurb:'About 80 NMED oversight sampling points; locations only'},
+  {id:'epa-superfund', agency:'NM Environment Department', group:'US EPA (NMED copy)', name:'Superfund sites', url:NMED + 'epa/superfund_sites/FeatureServer/0', title:'SITE_NAME', color:'#b71c1c', blurb:'21 National Priorities List sites: status, listing and completion dates, EPA site profile'},
   {id:'nmed-septic', agency:'NM Environment Department', group:'Environmental Health Bureau', name:'Liquid waste (septic) permits', url:NMED + 'ehb/onsite_wastewater_compliance/FeatureServer/0', title:'PROCESSINGNUMBER', color:'#8e6fbf', blurb:'About 60,000 permits; the first load takes up to a minute'},
   {id:'ocd-wells', agency:'NM Energy, Minerals and Natural Resources Department', group:'Oil Conservation Division', name:'Oil and gas wells', url:EMNRD + 'OCDView/Wells_Public/MapServer/0', title:'name', by:'type', colors:{'Oil':'#2d3436', 'Gas':'#d63031', 'Injection':'#0984e3', 'Salt Water Disposal':'#6c5ce7', 'CO2':'#fdcb6e', 'Water':'#00cec9'}, other:'#b2bec3', areaOnly:true, hide:/^(projection|symbology(_code)?|sub_type_code|type_code|status_code|district_code|county_code|point4269|geography4269|location_[xy]|globalid_1|objectid_1|shape_st(ar|le))$/i, color:'#2d3436', blurb:'About 142,000 wells: type, status, operator, depth, spud and plug dates, well file links. Loads for the selected area'},
   {id:'ocd-inj', agency:'NM Energy, Minerals and Natural Resources Department', group:'Oil Conservation Division', name:'Injection and disposal well volumes', url:EMNRD + 'OCDView/Well_Injection/MapServer/0', title:'name', by:'type', colors:{'Injection':'#0984e3', 'Salt Water Disposal':'#6c5ce7'}, other:'#b2bec3', hide:/^(projection|symbology(_code)?|sub_type_code|type_code|status_code|district_code|county_code|point4269|geography4269|location_[xy]|globalid_1|objectid_1|shape_st(ar|le))$/i, color:'#6c5ce7', blurb:'Lifetime and last-year injected volumes, first and last injection'},
@@ -2252,6 +2303,9 @@ const PUB_LAYERS = [
   {id:'mmd-coal', agency:'NM Energy, Minerals and Natural Resources Department', group:'Mining and Minerals Division', name:'Coal mine permit boundaries', url:EMNRD + 'MMDEdit/NM_Coal_Mine_Resources/MapServer/1', title:'MineName', geom:'polygon', hide:/^(projection|symbology(_code)?|sub_type_code|type_code|status_code|district_code|county_code|point4269|geography4269|location_[xy]|globalid_1|objectid_1|shape_st(ar|le))$/i, color:'#2d3436', blurb:'Permittee, mine type, status (2015)'},
   {id:'mmd-metal', agency:'NM Energy, Minerals and Natural Resources Department', group:'Mining and Minerals Division', name:'Metal mining districts', url:EMNRD + 'MMDOffline/NM_Mining_Districts/MapServer/1', title:'DISTRICT', geom:'polygon', hide:/^(projection|symbology(_code)?|sub_type_code|type_code|status_code|district_code|county_code|point4269|geography4269|location_[xy]|globalid_1|objectid_1|shape_st(ar|le))$/i, color:'#b8860b', blurb:'174 districts'},
   {id:'mmd-udist', agency:'NM Energy, Minerals and Natural Resources Department', group:'Mining and Minerals Division', name:'Uranium mining districts', url:EMNRD + 'MMDOffline/NM_Mining_Districts/MapServer/2', title:'DISTRICT_1', geom:'polygon', hide:/^(projection|symbology(_code)?|sub_type_code|type_code|status_code|district_code|county_code|point4269|geography4269|location_[xy]|globalid_1|objectid_1|shape_st(ar|le))$/i, color:'#d4a017', blurb:'36 districts'},
+  {id:'nn-nure', agency:'Navajo Nation datasets (NM Community Data Collaborative)', group:'Navajo Nation', name:'NURE water samples (1970s uranium survey)', url:NNDC + 'National_Uranium_Resource_Evaluation_(NURE)_Hydrogeochemical_Data_for_the_Navajo_Nation/FeatureServer/0', title:'REC_NO', by:'SAMPSRC', colors:{'WELL':'#2e86de', 'SPRING':'#10ac84', 'STREAM':'#8395a7', 'POND-ARTIFICIAL':'#c8d6e5', 'POND-NATURAL':'#c8d6e5', 'LAKE':'#c8d6e5'}, labels:{'WELL':'Well', 'SPRING':'Spring', 'STREAM':'Stream', 'POND-ARTIFICIAL':'Pond (artificial)', 'POND-NATURAL':'Pond (natural)', 'LAKE':'Lake'}, other:'#c8d6e5', color:'#2e86de', blurb:'About 11,300 DOE NURE hydrogeochemical samples across the Navajo Nation (AZ, CO, NM, UT): uranium (ppb) and some 40 elements, pH, conductivity'},
+  {id:'nn-wells', agency:'Navajo Nation datasets (NM Community Data Collaborative)', group:'Navajo Nation', name:'Navajo Nation wells and springs', url:NNDC + 'Navajo_Nation_Wells/FeatureServer/0', title:'Well_ID', by:'Type', colors:{'Water Well':'#2e86de', 'Well':'#54a0ff', 'Developed Spring':'#10ac84', 'Natural Spring':'#1dd1a1', 'Observation Well':'#7f8c8d', 'Artesian Well':'#5f27cd'}, other:'#b2bec3', color:'#2e86de', blurb:'About 3,200 wells and springs: use, status, depth, aquifer, PWS and USGS IDs'},
+  {id:'nn-crump', agency:'Navajo Nation datasets (NM Community Data Collaborative)', group:'Navajo Nation', name:'Church Rock uranium monitoring (CRUMP) samples', url:NNDC + 'Church_Rock_Uranium_Monitoring_Project_(CRUMP)_Water_Samples/FeatureServer/0', title:'WELL_NAME', color:'#d4a017', blurb:'13 sampled wells: gross alpha and beta, radium-226/228, uranium, formation and depth'},
   {id:'sfd-burnsev', agency:'NM Energy, Minerals and Natural Resources Department', group:'Forestry Division', name:'Wildfire burn severity 2010–2022', url:EMNRD + 'SFDView/Burn_Severity_for_Wildfires_from_2010_to_2022/MapServer', tiles:EMNRD + 'SFDView/Burn_Severity_for_Wildfires_from_2010_to_2022/MapServer/tile/{z}/{y}/{x}', minZoom:7, maxNativeZoom:15, geom:'polygon', colors:{'u':'#267300', 'l':'#55ff00', 'm':'#ffff00', 'h':'#ff0000'}, labels:{'u':'Unchanged', 'l':'Low severity', 'm':'Moderate severity', 'h':'High severity'}, color:'#ff0000', blurb:'MTBS 2010–2021, BARC and CBI 2022. Map image; appears at zoom 7 and closer'},
   {id:'sfd-fires', agency:'NM Energy, Minerals and Natural Resources Department', group:'Forestry Division', name:'Fire perimeters (through 2026)', url:EMNRD + 'SFDView/Fire_History_as_of_2024/MapServer/0', title:'FIRENAME', geom:'polygon', alias:{firename:'Fire', fireyear:'Year', totalacres_1:'Acres', total_acres:'Total acres', landcover_1:'Land cover'}, hide:/^(totalacres_1)$/i, color:'#d35400', blurb:'All mapped fires: name, year, acres, land cover, elevation, slope. Covers fires after 2022 that the severity map does not'}
 ];
@@ -2312,7 +2366,7 @@ async function pubLoad(L_){
       let got = 0;
       const pages = await apiPool(offs.map(o=>async()=>{
         const jp = PUB_JSONP.test(L_.url);
-        const j = await pubJson(L_.url + '/query?' + new URLSearchParams({where:'1=1', ...geo, outFields:fields, outSR:'4326', orderByFields:oid, resultOffset:o, resultRecordCount:page, geometryPrecision:L_.geom === 'polygon' ? 5 : 6, f:jp ? 'json' : 'geojson'}));
+        const j = await pubJson(L_.url + '/query?' + new URLSearchParams({where:'1=1', ...geo, outFields:fields, outSR:'4326', orderByFields:oid, resultOffset:o, resultRecordCount:page, geometryPrecision:pubShape(L_) ? 5 : 6, f:jp ? 'json' : 'geojson'}));
         if(jp) j.features = (j.features || []).map(f=>({properties:f.attributes || {}, geometry:esriToGeo(f.geometry)}));
         got += (j.features || []).length; L_.status = 'loading ' + Math.round(100*got/Math.max(1,total)) + '%'; pubRender();
         return j.features || [];
@@ -2321,7 +2375,7 @@ async function pubLoad(L_){
       for(const f of pages.flat()){
         const p = f.properties || {}, g = f.geometry;
         const rec = {id:p[oid] != null ? p[oid] : f.id, t:p[L_.title] != null ? String(p[L_.title]) : '', v:L_.by ? p[L_.by] : null};
-        if(L_.geom === 'polygon'){ if(!g) continue; rec.g = g; }
+        if(pubShape(L_)){ if(!g) continue; rec.g = g; }
         else{
           const x = g && g.coordinates ? +g.coordinates[0] : NaN, y = g && g.coordinates ? +g.coordinates[1] : NaN;
           if(!isFinite(x) || !isFinite(y)) continue;
@@ -2342,6 +2396,7 @@ async function pubLoad(L_){
   return L_.promise;
 }
 function pubBbKey(){ const A = state.area; return A ? A.bb.map(v=>(+v).toFixed(4)).join(',') : ''; }
+const pubShape = L_ => L_.geom === 'polygon' || L_.geom === 'line';   // drawn as GeoJSON shapes, not canvas points
 function pubColor(L_, v){ return L_.colors ? (L_.colors[v] || L_.other || L_.color) : L_.color; }
 // reload area-only layers when the area changes
 function pubAreaSync(){
@@ -2366,10 +2421,10 @@ function pubRedraw(){
       const lyr = pubPolyLayers.get(L_.id); if(!map.hasLayer(lyr)) lyr.addTo(map);
       continue;
     }
-    if(L_.geom === 'polygon'){
+    if(pubShape(L_)){
       if(!pubPolyLayers.has(L_.id)){
         const byId = new Map(L_.feats.map(f=>[f.id, f]));
-        const lyr = L.geoJSON({type:'FeatureCollection', features:L_.feats.map(f=>({type:'Feature', geometry:f.g, properties:{id:f.id}}))}, {pane:'pubPolyPane', style:ft=>{ const f = byId.get(ft.properties.id); const c = pubColor(L_, f && f.v); return {color:c, weight:.8, fillColor:c, fillOpacity:.22}; },
+        const lyr = L.geoJSON({type:'FeatureCollection', features:L_.feats.map(f=>({type:'Feature', geometry:f.g, properties:{id:f.id}}))}, {pane:'pubPolyPane', style:ft=>{ const f = byId.get(ft.properties.id); const c = pubColor(L_, f && f.v); if(L_.geom === 'line') return {color:c, weight:2.4, opacity:.9}; return {color:c, weight:.8, fillColor:c, fillOpacity:.22}; },
           onEachFeature:(ft, l)=>l.on('click', ev=>{ if(state.drawing) return; pubPolyClickT = Date.now(); const f = byId.get(ft.properties.id); const cp = ev.containerPoint; if(f && !pubPoints.hits(cp).length && !points.hits(cp).length && !wqpPoints.hits(cp).length && !dwPoints.hits(cp).length) openPubPopup(f, [f], ev.latlng); })});
         pubPolyLayers.set(L_.id, lyr);
       }
@@ -2379,15 +2434,15 @@ function pubRedraw(){
   for(const [id, lyr] of pubPolyLayers) if(!pubOn.has(id) && map.hasLayer(lyr)) map.removeLayer(lyr);
   pubPoints.setData(items); renderPubLegend();
 }
-function pubCount(L_){ if(!L_.feats || L_.tiles) return null; if(!state.area || L_.geom === 'polygon') return L_.feats.length; let n = 0; for(const f of L_.feats) if(inArea(f)) n++; return n; }
-function pubSwatch(L_){ return L_.geom === 'polygon' ? `<span class="polysw" style="border-color:${L_.color};background:${L_.color}55"></span>` : `<span class="tri" style="border-bottom-color:${L_.color}"></span>`; }
+function pubCount(L_){ if(!L_.feats || L_.tiles) return null; if(!state.area || pubShape(L_)) return L_.feats.length; let n = 0; for(const f of L_.feats) if(inArea(f)) n++; return n; }
+function pubSwatch(L_){ if(L_.geom === 'line') return `<span class="linesw" style="border-color:${L_.color}"></span>`; return L_.geom === 'polygon' ? `<span class="polysw" style="border-color:${L_.color};background:${L_.color}55"></span>` : `<span class="tri" style="border-bottom-color:${L_.color}"></span>`; }
 function pubRender(){
   let h = '', ag = '', gr = '';
   for(const L_ of PUB_LAYERS){
     if(L_.agency !== ag){ ag = L_.agency; gr = ''; h += `<h4 class="pub-agency" style="margin-top:${h ? 14 : 0}px">${esc(ag)}</h4>`; }
     if(L_.group && L_.group !== gr){ gr = L_.group; h += `<div class="pub-group">${esc(gr)}</div>`; }
     const n = pubCount(L_), on = pubOn.has(L_.id);
-    const cnt = L_.status ? L_.status : n == null ? '' : (state.area && L_.geom !== 'polygon' ? n.toLocaleString() + ' here' : n.toLocaleString());
+    const cnt = L_.status ? L_.status : n == null ? '' : (state.area && !pubShape(L_) ? n.toLocaleString() + ' here' : n.toLocaleString());
     h += `<label class="prow"><input type="checkbox" data-pub="${esc(L_.id)}" ${on ? 'checked' : ''}>${pubSwatch(L_)}<span class="k">${esc(L_.name)}<small>${esc(L_.blurb || '')} · <a href="${esc(L_.url)}" target="_blank" rel="noopener">service ↗</a></small></span><span class="n${/could not/.test(L_.status || '') ? ' err' : ''}">${esc(cnt)}</span></label>`;
   }
   $('pub-list').innerHTML = h;
@@ -2399,7 +2454,7 @@ function renderPubLegend(){
   for(const L_ of on){
     if(L_.colors){
       const sw = c => L_.geom === 'polygon' ? `<span class="polysw" style="border-color:${c};background:${c}55"></span>` : `<span class="tri" style="border-bottom-color:${c}"></span>`;
-      const n = L_.geom === 'polygon' ? null : pubCount(L_);
+      const n = pubShape(L_) ? null : pubCount(L_);
       h += `<div class="lg-row"><span class="k" style="font-weight:600">${esc(L_.name)}</span><span class="n">${n == null ? '' : n.toLocaleString()}</span></div>` + Object.entries(L_.colors).map(([v, c])=>`<div class="lg-row">${sw(c)}<span class="k">${esc((L_.labels && L_.labels[v]) || v)}</span></div>`).join('') + (L_.other ? `<div class="lg-row">${sw(L_.other)}<span class="k">Other</span></div>` : '');
     }
     else { const n = pubCount(L_); h += `<div class="lg-row">${pubSwatch(L_)}<span class="k">${esc(L_.name)}</span><span class="n">${n == null ? '' : n.toLocaleString()}</span></div>`; }
@@ -2629,6 +2684,15 @@ async function xpWeaver(p, out, say){
       else o.site_type = 'Public water system source';
     }
     out.push(xpFinish(o, p)); n++;
+  }
+  if(p.weaver === 'fluoride'){   // NMBGMR fluoride from NMBGMR's water-quality map service (the API has none)
+    for(const w of WELLS){
+      const x = w.a.fluoride; if(!x || x.src !== 'nmbgmr-map' || !inArea(w)) continue;
+      const o = {parameter:p.label, record_type:'sample', source:'NMBGMR water-quality map service (latest sample per well)', provider:'NMBGMR', organization:'NM Bureau of Geology and Mineral Resources', site_id:w.k, site_name:w.name, water_source:'Groundwater', latitude:w.lat, longitude:w.lng, well_depth_ft:w.depth,
+        sample_date:x.d2, source_parameter_name:'Fluoride', result_as_reported:(x.nd ? '<' : '') + x.raw, unit:'mg/L', sample_media:'Water'};
+      if(x.nd) o.censored = '<';
+      out.push(xpFinish(o, p)); n++;
+    }
   }
   return n;
 }
