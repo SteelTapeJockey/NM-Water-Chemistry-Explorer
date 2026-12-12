@@ -5,7 +5,7 @@ from lifelines import KaplanMeierFitter
 HERE = os.path.dirname(os.path.abspath(__file__)); JS = os.path.join(HERE, '..', 'js', 'analysis-stats.js')
 rng = np.random.default_rng(7); cases = []
 def js(calls):
-    src = "const S=require(%r);const C=%s;const out=C.map(c=>{const f=c[0],a=c[1];if(f==='km'){const k=S.kaplanMeier(a);return {cdf:k.cdf,R:k.R,med:k.q(.5),mean:k.mean};}if(f==='mk'){return Array.isArray(a[0]) ? S.mannKendall(a[0],a[1],a[2]) : S.mannKendall(a);}if(f==='sk'){return S.seasonalKendall(a);}return S[f](...a);});console.log(JSON.stringify(out));" % (JS, json.dumps(calls))
+    src = "const S=require(%r);const C=%s;const out=C.map(c=>{const f=c[0],a=c[1];if(f==='km'){const k=S.kaplanMeier(a);return {cdf:k.cdf,R:k.R,med:k.q(.5),mean:k.mean};}if(f==='mk'){return Array.isArray(a[0]) ? S.mannKendall(a[0],a[1],a[2],a[3]) : S.mannKendall(a);}if(f==='sk'){return S.seasonalKendall(a);}return S[f](...a);});console.log(JSON.stringify(out));" % (JS, json.dumps(calls))
     return json.loads(subprocess.run(['node', '-e', src], capture_output=True, text=True, check=True).stdout)
 fails = []
 def close(name, a, b, tol=1e-6):
@@ -113,6 +113,40 @@ for k in range(10):
     calls.append(['mk', [P, .05, 1.0]]); calls.append(['mk', [[o for o in P if not (o['nd'] and o['v'] > 1.0)], .05]])
 res = js(calls)
 for i in range(0, len(res), 2): close('cap mk S', res[i]['S'], res[i+1]['S'], 0); close('cap mk p', res[i]['p'], res[i+1]['p'], 1e-12)
+# 9. Hamed-Rao vs pymannkendall (sequence data, autocorrelated)
+calls, refs, ys = [], [], []
+for k in range(25):
+    n = int(rng.integers(12, 70)); e = np.zeros(n); phi = rng.choice([.7, -.6])
+    for i in range(1, n): e[i] = phi*e[i-1] + rng.normal()
+    y = np.round(10 + .03*np.arange(n) + e, 2); t_ = 2000 + np.arange(n)*0.5
+    calls.append(['mk', [[{'t': float(a), 'v': float(b), 'nd': False} for a, b in zip(t_, y)], .05, None, {'serial': True}]]); refs.append(pmk.hamed_rao_modification_test(y)); ys.append(y)
+for (ref, y), r in zip(zip(refs, ys), js(calls)):
+    v0 = pmk.original_test(y).var_s; f = max(1.0, ref.var_s/v0); var = v0*f; s_ = ref.s; z = (s_ - np.sign(s_))/np.sqrt(var) if s_ else 0
+    close('hamed-rao var', r['varS'], var, 1e-9); close('hamed-rao p', r['p'], 2*st.norm.sf(abs(z)), 1e-9)
+# 10. exact p vs scipy kendalltau(method='exact') with no ties
+calls, refs = [], []
+for k in range(15):
+    n = int(rng.integers(4, 40)); t_ = np.sort(rng.uniform(1990, 2025, n)); y = rng.normal(0, 1, n) + rng.uniform(-.1, .1)*(t_ - 1990)
+    calls.append(['mk', [[{'t': float(a), 'v': float(b), 'nd': False} for a, b in zip(t_, y)], .05, None, {'exact': True}]]); refs.append(st.kendalltau(t_, y, method='exact').pvalue)
+for ref, r in zip(refs, js(calls)): close('exact p', r['p'], ref, 1e-9)
+# 11. Benjamini-Hochberg vs scipy, Holm vs statsmodels
+from statsmodels.stats.multitest import multipletests
+calls, refs = [], []
+for k in range(10):
+    pv = rng.uniform(0, 1, int(rng.integers(2, 60)))**3
+    calls.append(['bh', [pv.tolist()]]); refs.append(st.false_discovery_control(pv, method='bh'))
+    calls.append(['holm', [pv.tolist()]]); refs.append(multipletests(pv, method='holm')[1])
+for ref, r in zip(refs, js(calls)):
+    for a, b in zip(r, ref): close('multiple comparisons', a, b, 1e-12)
+# 12. Dunn vs scikit-posthocs (Holm)
+import scikit_posthocs as sp, pandas as pd
+calls, refs = [], []
+for k in range(10):
+    g = [np.round(rng.lognormal(m, .6, int(rng.integers(4, 25))), 1) for m in rng.uniform(0, 1, int(rng.integers(3, 6)))]
+    calls.append(['dunn', [[[{'v': float(x), 'nd': False} for x in a] for a in g]]])
+    df = pd.DataFrame({'v': np.concatenate(g), 'g': np.concatenate([[i]*len(a) for i, a in enumerate(g)])}); refs.append((sp.posthoc_dunn(df, val_col='v', group_col='g', p_adjust='holm'), sp.posthoc_dunn(df, val_col='v', group_col='g')))
+for (adj, raw), r in zip(refs, js(calls)):
+    for d in r: close('dunn p', d['p'], raw.loc[d['a'], d['b']], 1e-9); close('dunn holm', d['padj'], adj.loc[d['a'], d['b']], 1e-9)
 print('FAILED %d' % len(fails) if fails else 'all checks passed')
 for f in fails[:30]: print(f)
 sys.exit(1 if fails else 0)

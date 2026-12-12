@@ -28,7 +28,7 @@ const pname = k => { const p = C.XP_BY.get(k); return p ? p.label : k; };
 /* ---------------- dataset ---------------- */
 const srcLabel = r => r.source === 'Weaver API' ? 'Weaver · ' + (/DWB/i.test(r.provider || '') ? 'NMED DWB' : r.provider) : r.source === 'Water Quality Portal' ? (r.provider === 'NWIS' ? 'WQP · USGS' : 'WQP · other agencies') : 'NMBGMR map service';
 function buildDataset(res, ps, opt){
-  const sites = new Map(), recs = [], drop = {noValue:0, otherUnit:0, noDate:0}, units = {};
+  const sites = new Map(), recs = [], drop = {noValue:0, otherUnit:0, noDate:0, rejected:0}, units = {};
   for(const p of ps){
     const uc = new Map(); for(const r of res.samples) if(r.parameter === p.label && r.stat_value != null && r.stat_unit){ const u = r.stat_unit; uc.set(u, (uc.get(u) || 0) + 1); }
     let best = null, bn = 0; for(const [u, n] of uc) if(n > bn || (n === bn && /^mg\/l$/i.test(u))){ best = u; bn = n; }
@@ -37,6 +37,7 @@ function buildDataset(res, ps, opt){
   const keyOf = new Map(ps.map(p=>[p.label, p.k]));
   for(const r of res.samples){
     const k = keyOf.get(r.parameter); if(!k) continue;
+    if(/reject/i.test(r.result_status || '')){ drop.rejected++; continue; }   // the lab or agency rejected the result
     if(r.stat_value == null || !isFinite(+r.stat_value)){ drop.noValue++; continue; }
     if(r.stat_unit !== units[k]){ drop.otherUnit++; continue; }
     const t = r.sample_date ? decYear(r.sample_date) : r.sample_year ? r.sample_year + 0.5 : null; if(t == null){ drop.noDate++; continue; }
@@ -46,19 +47,30 @@ function buildDataset(res, ps, opt){
     const nd = r.censored === '<';
     recs.push({k, s, d:r.sample_date || String(r.sample_year), t, v:+r.stat_value, nd, gt:r.censored === '>', frac:r.fraction || 'Not reported', src:srcLabel(r), sid:r.sample_id || ''});
   }
+  // checks: fractions mixed within a parameter, and detected values 1,000 times the parameter's median or more
+  const checks = [];
+  for(const p of ps){
+    const rs = recs.filter(r=>r.k === p.k); if(!rs.length) continue;
+    const diss = rs.filter(r=>/dissolved|^filtered/i.test(r.frac) && !/unfiltered/i.test(r.frac)).length, tot = rs.filter(r=>/total|unfiltered|recoverable/i.test(r.frac)).length;
+    if(diss && tot) checks.push({k:p.k, kind:'frac', text:`${p.label}: ${diss.toLocaleString()} dissolved and ${tot.toLocaleString()} total results are mixed (${(rs.length - diss - tot).toLocaleString()} don't say). For metals these can differ a lot; the Fraction filter above separates them.`});
+    const det = rs.filter(r=>!r.nd && r.v > 0), med = det.length ? S.median(det.map(r=>r.v)) : null;
+    if(med > 0){ const sus = det.filter(r=>r.v >= 1000*med); for(const r of sus) r.sus = true;
+      if(sus.length) checks.push({k:p.k, kind:'sus', n:sus.length, text:`${p.label}: ${sus.length.toLocaleString()} detected result${sus.length > 1 ? 's are' : ' is'} 1,000 times the area median (${fv(med)} ${units[p.k]}) or more: possible unit errors, or real extremes such as brines. Highest: ` + sus.sort((a, b)=>b.v - a.v).slice(0, 3).map(r=>`${esc(r.s.name)} ${esc(r.d)} ${fv(r.v)}`).join('; ') + '.'}); }
+  }
   const years = recs.map(r=>Math.floor(r.t));
   return {recs, sites, units, drop, ps, areaName:C.state.area ? C.state.area.name : 'Statewide', when:new Date(), log:res.log, nDup:res.removed.length,
-    yMin:years.length ? Math.min(...years) : null, yMax:years.length ? Math.max(...years) : null, opt};
+    yMin:years.length ? Math.min(...years) : null, yMax:years.length ? Math.max(...years) : null, opt, checks, dropSus:false};
 }
 function filters(){ return {y1:+$('an-y1').value || null, y2:+$('an-y2').value || null, ws:$('an-ws').value, frac:$('an-frac').value}; }
 function cur(){
   if(!DS) return [];
-  const f = filters(), key = JSON.stringify(f);
+  const f = filters(), key = JSON.stringify(f) + DS.dropSus;
   if(curCache && curCache.key === key && curCache.ds === DS) return curCache.recs;
   const recs = DS.recs.filter(r=>{
     const y = Math.floor(r.t);
     if(f.y1 && y < f.y1) return false; if(f.y2 && y > f.y2) return false;
     if(f.ws === 'gw' && !/^groundwater/i.test(r.s.ws)) return false;
+    if(DS.dropSus && r.sus) return false;
     if(f.frac === 'diss' && !/dissolved|filtered|not reported/i.test(r.frac) || f.frac === 'diss' && /unfiltered/i.test(r.frac)) return false;
     if(f.frac === 'tot' && !/total|unfiltered|recoverable|not reported/i.test(r.frac)) return false;
     return true;
@@ -216,6 +228,7 @@ function init(ctx){
         <select id="an-frac" class="selfield an-sel" title="Sample fraction. The Weaver API reports none (Not reported)."><option value="all">Any fraction</option><option value="diss">Dissolved or not reported</option><option value="tot">Total or not reported</option></select>
         <button class="btn small" id="an-csv" title="The samples in use, one row each">Samples CSV</button>
       </div>
+      <details class="an-checks" id="an-checks"></details>
       <div class="an-seg" id="an-views">
         <button data-av="trends">Trends</button><button data-av="nd">Non-detects &amp; standards</button><button data-av="geo">Geochemistry</button><button data-av="cmp">Compare groups</button>
       </div>
@@ -254,18 +267,33 @@ async function load(extra){
   const say = t => { $('an-status').textContent = t; };
   try{
     const res = await C.xpCollect(ps, {useW, useQ, useC:false, wqp:{water:true, gw:$('an-gw').checked}}, say);
-    DS = buildDataset(res, ps); curCache = null;
+    DS = buildDataset(res, ps); curCache = null; $('an-checks').dataset.seen = '';
     const failed = res.log.filter(l=>/^failed/.test(String(l[1])));
     $('an-y1').placeholder = DS.yMin || 'from'; $('an-y2').placeholder = DS.yMax || 'to';
-    say(`Loaded ${DS.recs.length.toLocaleString()} samples · ${DS.nDup.toLocaleString()} duplicates removed` + (DS.drop.otherUnit ? ` · ${DS.drop.otherUnit.toLocaleString()} in other units left out` : '') + (DS.drop.noValue ? ` · ${DS.drop.noValue.toLocaleString()} without a value left out` : '') + (failed.length ? ' · FAILED: ' + failed.map(l=>l[0]).join(', ') : ''));
+    say(`Loaded ${DS.recs.length.toLocaleString()} samples · ${DS.nDup.toLocaleString()} duplicates removed` + (DS.drop.otherUnit ? ` · ${DS.drop.otherUnit.toLocaleString()} in other units left out` : '') + (DS.drop.noValue ? ` · ${DS.drop.noValue.toLocaleString()} without a value left out` : '') + (DS.drop.rejected ? ` · ${DS.drop.rejected.toLocaleString()} rejected left out` : '') + (failed.length ? ' · FAILED: ' + failed.map(l=>l[0]).join(', ') : ''));
     $('an-main').hidden = false; $('an-loadsec').open = false;
     render();
   }catch(e){ console.error(e); say('Loading failed: ' + e.message); }
   busy = false; $('an-go').disabled = false;
 }
+function renderChecks(){
+  const el = $('an-checks'), c = DS.checks, d = DS.drop, nSus = c.filter(x=>x.kind === 'sus').reduce((a, x)=>a + x.n, 0);
+  const items = [];
+  if(d.rejected) items.push(`${d.rejected.toLocaleString()} result${d.rejected > 1 ? 's' : ''} marked rejected by the lab or agency left out.`);
+  if(d.otherUnit) items.push(`${d.otherUnit.toLocaleString()} result${d.otherUnit > 1 ? 's' : ''} in a unit that doesn't convert to the parameter's main unit left out.`);
+  if(d.noValue) items.push(`${d.noValue.toLocaleString()} result${d.noValue > 1 ? 's' : ''} without a value left out.`);
+  for(const x of c) items.push(x.text);
+  const open = el.open;
+  el.innerHTML = `<summary><b>Data checks</b> <span class="an-muted">${items.length ? items.length + ' note' + (items.length > 1 ? 's' : '') : 'nothing to flag'}${DS.dropSus ? ' · suspected unit errors left out' : ''}</span></summary>` +
+    (items.length ? '<ul>' + items.map(t=>'<li>' + t + '</li>').join('') + '</ul>' : '<p class="hint">No rejected results, mixed fractions or extreme values found.</p>') +
+    (nSus ? `<label><input type="checkbox" id="an-sus" ${DS.dropSus ? 'checked' : ''}> Leave out the ${nSus.toLocaleString()} result${nSus > 1 ? 's' : ''} 1,000 times the median or more</label>` : '');
+  el.open = open || (DS.checks.length > 0 && el.dataset.seen !== '1'); el.dataset.seen = '1';
+  if($('an-sus')) $('an-sus').onchange = ()=>{ DS.dropSus = $('an-sus').checked; curCache = null; render(); };
+}
 function render(){
   areaLabel();
   if(!DS) return;
+  renderChecks();
   $('an-views').querySelectorAll('button').forEach(b=>b.classList.toggle('active', b.dataset.av === view));
   const el = $('an-view');
   if(!cur().length){ el.innerHTML = '<p class="hint">No samples pass the filters above.</p>'; return; }
@@ -305,12 +333,14 @@ function bindCap(el, k, rerender){
 let trendLayer = null;
 function renderTrends(el){
   const st = UI.trends, recs = cur(), ps = paramsIn(recs), k = pickParam(st, ps);
-  if(st.minN == null){ st.minN = 8; st.minSpan = 5; st.alpha = 0.05; st.seasonal = true; st.showAll = false; }
+  if(st.minN == null){ st.minN = 8; st.minSpan = 5; st.alpha = 0.05; st.seasonal = true; st.showAll = false; st.serial = true; st.fdr = true; }
   el.innerHTML = `
     <div class="an-ctl">${paramSel('tr-p', ps, k)}
       <label>at least <input type="number" id="tr-n" class="an-num" value="${st.minN}" min="4"> samples</label>
       <label>over <input type="number" id="tr-span" class="an-num" value="${st.minSpan}" min="1"> years</label>
       <label>α <select id="tr-a" class="selfield an-sel">${[0.01, 0.05, 0.1].map(a=>`<option ${a === st.alpha ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
+      <label title="Hamed and Rao (1998): widens the test when successive samples are correlated, which otherwise makes trends look more certain than they are"><input type="checkbox" id="tr-ser" ${st.serial ? 'checked' : ''}> correct for serial correlation</label>
+      <label title="Benjamini-Hochberg: with many sites tested, some look significant by chance; judging by q keeps the expected share of false trends at α"><input type="checkbox" id="tr-fdr" ${st.fdr ? 'checked' : ''}> control false discoveries</label>
       <label><input type="checkbox" id="tr-sk" ${st.seasonal ? 'checked' : ''}> seasonal Kendall</label>
       <label><input type="checkbox" id="tr-map" ${trendLayer ? 'checked' : ''}> show on map</label>
     </div>
@@ -322,16 +352,18 @@ function renderTrends(el){
       <p>Each site's samples are reduced to one value per sample date (the median of detected results that day, otherwise the lowest reporting limit). The <b>Mann-Kendall test</b> asks whether later values tend to be higher or lower than earlier ones; p is two-sided, from the normal approximation with the tie correction and a continuity correction. τ is Kendall's tau-b.</p>
       <p><b>Non-detects</b> are re-censored at the site's highest reporting limit: every value below it, detected or not, counts as one tie at the bottom (Helsel 2012). This stops a falling reporting limit from looking like a falling concentration. The "Censored" column says how many values that made. A non-detect whose limit is above every detected value at the site says nothing about the trend and would tie the whole series, so it is left out (shown as −n in red).</p>
       <p><b>Sen's slope</b> is the median of all pairwise slopes, in ${esc(unitOf(k))} per year, with its 95% confidence interval (Gilbert 1987). It isn't given when more than half the values are censored. %/yr divides the slope by the site's median.</p>
-      <p>The <b>seasonal Kendall test</b> (Hirsch, Slack and Smith 1982) compares samples only within the same calendar quarter, which removes seasonal swings; it needs two quarters with two or more samples. Neither test corrects for serial correlation. The <b>regional test</b> sums S and its variance over the sites tested; it assumes the sites are independent.</p>
+      <p>The <b>seasonal Kendall test</b> (Hirsch, Slack and Smith 1982) compares samples only within the same calendar quarter, which removes seasonal swings; it needs two quarters with two or more samples. With no ties and no correction, p is <b>exact</b> (marked e); otherwise it comes from the normal approximation.</p>
+      <p><b>Serial correlation</b> (on by default): successive samples from one well are often alike, which makes the ordinary test too confident. The Hamed and Rao (1998) correction ranks the detrended values, finds the significant lag autocorrelations, and widens var(S) accordingly (×n in the p column). It is only ever used to widen: when negative autocorrelation would narrow the test (or, as can happen, make the variance negative), the uncorrected variance is kept. The Sen interval uses the corrected variance. The seasonal test is not corrected.</p>
+      <p><b>False discoveries</b> (on by default): testing 40 sites at α = 0.05 would flag about 2 by chance alone. Benjamini-Hochberg q-values hold the expected share of false trends among those flagged at α; results are judged on q when this is on, on p when it's off. The <b>regional test</b> sums S and its (corrected) variance over the sites tested; it assumes the sites are independent of each other.</p>
     </details>`;
-  const reget = ()=>{ st.k = $('tr-p').value; st.minN = Math.max(4, +$('tr-n').value || 8); st.minSpan = Math.max(0, +$('tr-span').value || 0); st.alpha = +$('tr-a').value; st.seasonal = $('tr-sk').checked; st.showAll = $('tr-all').checked; st.sel = null; renderTrends(el); };
-  for(const id of ['tr-p', 'tr-n', 'tr-span', 'tr-a', 'tr-sk', 'tr-all']) $(id).onchange = reget;
+  const reget = ()=>{ st.k = $('tr-p').value; st.minN = Math.max(4, +$('tr-n').value || 8); st.minSpan = Math.max(0, +$('tr-span').value || 0); st.alpha = +$('tr-a').value; st.seasonal = $('tr-sk').checked; st.showAll = $('tr-all').checked; st.serial = $('tr-ser').checked; st.fdr = $('tr-fdr').checked; st.sel = null; renderTrends(el); };
+  for(const id of ['tr-p', 'tr-n', 'tr-span', 'tr-a', 'tr-sk', 'tr-all', 'tr-ser', 'tr-fdr']) $(id).onchange = reget;
   const res = trendRows(recs.filter(r=>r.k === k), st, UI.cap[k]);
   $('tr-map').onchange = ()=>{ if($('tr-map').checked) trendMap(res, k); else clearTrendMap(); };
   if(trendLayer) trendMap(res, k);
   const T = res.filter(r=>r.mk), up = T.filter(r=>r.dir === 'up').length, dn = T.filter(r=>r.dir === 'down').length;
   let reg = ''; if(T.length >= 2){ let s = 0, v = 0; for(const r of T){ s += r.mk.S; v += r.mk.varS; } const z = v > 0 ? (s > 0 ? (s - 1) : s < 0 ? (s + 1) : 0)/Math.sqrt(v) : 0, p = S.normP2(z); reg = ` · regional test: ${p < st.alpha ? (s > 0 ? '<b class="up">increasing</b>' : '<b class="down">decreasing</b>') : 'no significant trend'} (S = ${s.toLocaleString()}, p = ${fp(p)})`; }
-  $('tr-sum').innerHTML = `<b>${T.length.toLocaleString()}</b> sites tested: <b class="up">${up} increasing</b>, <b class="down">${dn} decreasing</b>, ${T.length - up - dn} no significant trend (α = ${st.alpha})` + reg + ` · ${(res.length - T.length).toLocaleString()} sites with fewer than ${st.minN} sample dates over ${st.minSpan} years not tested`;
+  $('tr-sum').innerHTML = `<b>${T.length.toLocaleString()}</b> sites tested: <b class="up">${up} increasing</b>, <b class="down">${dn} decreasing</b>, ${T.length - up - dn} no significant trend (α = ${st.alpha}${st.fdr ? ', judged on Benjamini-Hochberg q' : ''}${st.serial ? ', serial correlation corrected' : ''})` + reg + ` · ${(res.length - T.length).toLocaleString()} sites with fewer than ${st.minN} sample dates over ${st.minSpan} years not tested`;
   { let n = 0, c = 0; for(const r of T){ n += r.mk.n; c += r.mk.nCen; } $('tr-cap').innerHTML = capNote(k, n > 0 && c*2 > n, recs.filter(r=>r.k === k)); bindCap($('tr-cap'), k, ()=>renderTrends(el)); }
   const rows = st.showAll ? res : T, u = unitOf(k);
   const cols = [
@@ -339,20 +371,21 @@ function renderTrends(el){
     {k:'n', t:'n', n:true, title:'Sample dates'}, {k:'cen', t:'Censored', n:true, v:r=>r.mk ? r.mk.nCen : r.nd, f:r=>r.mk ? r.mk.nCen + (r.mk.L != null ? ' <span class="an-muted">at ' + fv(r.mk.L) + '</span>' : '') + (r.mk.nDrop ? ' <span class="an-warn" title="Non-detects with a limit above every detected value, left out">−' + r.mk.nDrop + '</span>' : '') : r.nd, title:'Values at or below the highest reporting limit after re-censoring'},
     {k:'yrs', t:'Years', f:r=>Math.floor(r.t0) + '–' + Math.floor(r.t1), v:r=>r.t1 - r.t0},
     {k:'tau', t:'τ', n:true, v:r=>r.mk ? r.mk.tau : null, f:r=>r.mk ? r.mk.tau.toFixed(2) : '–'},
-    {k:'p', t:'p', n:true, v:r=>r.mk ? r.mk.p : null, f:r=>r.mk ? fp(r.mk.p) : '–'},
+    {k:'p', t:'p', n:true, v:r=>r.mk ? r.mk.p : null, f:r=>r.mk ? fp(r.mk.p) + (r.mk.method === 'exact' ? '<sup class="an-muted" title="Exact p (no ties)">e</sup>' : r.mk.nns !== 1 ? `<sup class="an-muted" title="Variance multiplied by ${r.mk.nns.toFixed(2)} for serial correlation (Hamed-Rao)">×${r.mk.nns.toFixed(1)}</sup>` : '') : '–', title:'Two-sided Mann-Kendall p. e: exact; ×n: variance corrected for serial correlation'},
+    {k:'q', t:'q', n:true, v:r=>r.mk ? r.q : null, f:r=>r.mk ? fp(r.q) : '–', title:'Benjamini-Hochberg q-value over the sites tested'},
     {k:'slope', t:'Sen slope/yr', n:true, v:r=>r.mk ? r.mk.slope : null, f:r=>r.mk && r.mk.slope != null ? fv(r.mk.slope) : '–', title:u + ' per year'},
     {k:'ci', t:'95% CI', f:r=>r.mk && r.mk.lo != null ? fv(r.mk.lo) + ' to ' + fv(r.mk.hi) : '–', v:r=>r.mk ? r.mk.lo : null},
     {k:'pct', t:'%/yr', n:true, f:r=>r.pct != null ? (r.pct > 0 ? '+' : '') + fv(r.pct) : '–'},
     ...(st.seasonal ? [{k:'skp', t:'Seasonal p', n:true, v:r=>r.sk ? r.sk.p : null, f:r=>r.sk ? fp(r.sk.p) : '–'}] : []),
     {k:'res', t:'Result', f:r=>r.mk ? `<span class="${r.dir === 'up' ? 'up' : r.dir === 'down' ? 'down' : 'an-muted'}">${r.dir === 'up' ? '▲ increasing' : r.dir === 'down' ? '▼ decreasing' : 'no trend'}</span>` : (r.short ? '<span class="an-muted" title="Too few values left once non-detects with limits above every detection are out">too few (−' + r.short + ' ND)</span>' : '<span class="an-muted">too few</span>'), v:r=>r.mk ? (r.dir === 'up' ? 0 : r.dir === 'down' ? 1 : 2) : 3}
   ];
-  const draw = ()=>table($('tr-table'), 'trends', cols, rows, {sort:{k:'p', d:1}, sel:r=>st.sel === r.s.id, click:r=>{ st.sel = r.s.id; trendChart(res.find(x=>x.s.id === st.sel), k, st); draw(); }});
+  const draw = ()=>table($('tr-table'), 'trends', cols, rows, {sort:{k:st.fdr ? 'q' : 'p', d:1}, sel:r=>st.sel === r.s.id, click:r=>{ st.sel = r.s.id; trendChart(res.find(x=>x.s.id === st.sel), k, st); draw(); }});
   draw();
   $('tr-table').addEventListener('click', e=>{ const a = e.target.closest('.an-open'); if(!a) return; e.preventDefault(); e.stopPropagation(); const w = C.byKey.get(a.dataset.k); if(w) C.openWell(w); });
   const first = res.find(r=>r.s.id === st.sel) || T.slice().sort((a, b)=>a.mk.p - b.mk.p)[0] || res[0];
   if(first){ st.sel = first.s.id; trendChart(first, k, st); draw(); }
   $('tr-csv').onclick = ()=>csvOf('trends_' + k + '_' + fileStem() + '.csv', [['site_id', r=>r.s.id], ['site_name', r=>r.s.name], ['latitude', r=>r.s.lat], ['longitude', r=>r.s.lng], ['county', r=>r.s.county], ['aquifer', r=>r.s.aq], ['well_depth_ft', r=>r.s.depth],
-    ['sample_dates', r=>r.n], ['first_year', r=>Math.floor(r.t0)], ['last_year', r=>Math.floor(r.t1)], ['censored_after_recensoring', r=>r.mk ? r.mk.nCen : ''], ['non_detects_left_out', r=>r.mk ? r.mk.nDrop : ''], ['recensor_limit', r=>r.mk ? r.mk.L : ''], ['mann_kendall_S', r=>r.mk ? r.mk.S : ''], ['var_S', r=>r.mk ? r.mk.varS : ''], ['kendall_tau_b', r=>r.mk ? r.mk.tau : ''], ['p_value', r=>r.mk ? r.mk.p : ''],
+    ['sample_dates', r=>r.n], ['first_year', r=>Math.floor(r.t0)], ['last_year', r=>Math.floor(r.t1)], ['censored_after_recensoring', r=>r.mk ? r.mk.nCen : ''], ['non_detects_left_out', r=>r.mk ? r.mk.nDrop : ''], ['recensor_limit', r=>r.mk ? r.mk.L : ''], ['mann_kendall_S', r=>r.mk ? r.mk.S : ''], ['var_S', r=>r.mk ? r.mk.varS : ''], ['kendall_tau_b', r=>r.mk ? r.mk.tau : ''], ['p_value', r=>r.mk ? r.mk.p : ''], ['p_method', r=>r.mk ? r.mk.method : ''], ['variance_inflation_hamed_rao', r=>r.mk ? r.mk.nns : ''], ['q_value_bh', r=>r.mk ? r.q : ''], ['decision_on', ()=>st.fdr ? 'q' : 'p'],
     ['sen_slope_per_year', r=>r.mk ? r.mk.slope : ''], ['sen_ci95_low', r=>r.mk ? r.mk.lo : ''], ['sen_ci95_high', r=>r.mk ? r.mk.hi : ''], ['unit', ()=>u], ['percent_per_year', r=>r.pct], ['seasonal_kendall_p', r=>r.sk ? r.sk.p : ''], ['seasonal_sen_slope', r=>r.sk ? r.sk.slope : ''], ['nd_limit_cap', ()=>UI.cap[k] != null ? UI.cap[k] : ''], ['result', r=>r.mk ? (r.dir === 'up' ? 'increasing' : r.dir === 'down' ? 'decreasing' : 'no significant trend') : 'not tested'], ['alpha', ()=>st.alpha]], st.showAll ? res : T);
 }
 function trendRows(recs, st, cap){
@@ -361,14 +394,16 @@ function trendRows(recs, st, cap){
     const ser = series(rs), t0 = ser[0].t, t1 = ser[ser.length - 1].t;
     const row = {s, ser, n:ser.length, nd:ser.filter(x=>x.nd).length, t0, t1, mk:null, sk:null, dir:'none', pct:null};
     if(ser.length >= st.minN && t1 - t0 >= st.minSpan){
-      row.mk = S.mannKendall(ser, st.alpha, cap);
+      row.mk = S.mannKendall(ser, st.alpha, cap, {serial:st.serial, exact:true});
       if(row.mk.n < st.minN){ row.short = row.mk.nDrop; row.mk = null; out.push(row); continue; }   // too few left once uninformative non-detects are out
       if(st.seasonal) row.sk = S.seasonalKendall(ser, null, cap);
-      row.dir = row.mk.p < st.alpha ? (row.mk.S > 0 ? 'up' : 'down') : 'none';
       const med = S.median(ser.map(x=>x.v)); if(row.mk.slope != null && med > 0) row.pct = 100*row.mk.slope/med;
     }
     out.push(row);
   }
+  // false discovery rate over the sites tested, then the decision
+  const T = out.filter(r=>r.mk), q = S.bh(T.map(r=>r.mk.p));
+  T.forEach((r, i)=>{ r.q = q[i]; const x = st.fdr ? r.q : r.mk.p; r.dir = x < st.alpha ? (r.mk.S > 0 ? 'up' : 'down') : 'none'; });
   return out;
 }
 function trendChart(r, k, st){
@@ -390,7 +425,7 @@ function trendChart(r, k, st){
   for(const x of ser){ if(log && x.v <= 0) continue; const px = A.X(x.t), py = A.Y(x.v); dot(ctx, px, py, 3.4, x.nd ? css('--muted') : acc, x.nd); P.cv.__hits.push({x:px, y:py, html:`${esc(x.d)}<br><b>${x.nd ? '&lt; ' : ''}${fv(x.v)}</b> ${esc(unitOf(k))}${x.nd ? ' (not detected)' : ''}`}); }
   A.done();
   const cap = document.createElement('p'); cap.className = 'hint';
-  cap.innerHTML = `<b>${esc(r.s.name)}</b> · ${r.n} sample dates · ` + (r.mk ? `Mann-Kendall p = ${fp(r.mk.p)}, τ = ${r.mk.tau.toFixed(2)}` + (r.mk.slope != null ? `, Sen slope ${fv(r.mk.slope)} ${esc(unitOf(k))}/yr` : ', slope not estimated (over half censored)') + (r.sk ? ` · seasonal p = ${fp(r.sk.p)}` : '') + (r.mk.nDrop ? ` · ${r.mk.nDrop} non-detect${r.mk.nDrop > 1 ? 's' : ''} with a limit above every detection left out` : '') : 'not tested (too few samples)') + ' · open triangles are non-detects at their limit' + (log ? ' · log scale' : '');
+  cap.innerHTML = `<b>${esc(r.s.name)}</b> · ${r.n} sample dates · ` + (r.mk ? `Mann-Kendall p = ${fp(r.mk.p)}${r.mk.method === 'exact' ? ' (exact)' : r.mk.nns !== 1 ? ' (variance ×' + r.mk.nns.toFixed(2) + ' for serial correlation)' : ''}, q = ${fp(r.q)}, τ = ${r.mk.tau.toFixed(2)}` + (r.mk.slope != null ? `, Sen slope ${fv(r.mk.slope)} ${esc(unitOf(k))}/yr` : ', slope not estimated (over half censored)') + (r.sk ? ` · seasonal p = ${fp(r.sk.p)}` : '') + (r.mk.nDrop ? ` · ${r.mk.nDrop} non-detect${r.mk.nDrop > 1 ? 's' : ''} with a limit above every detection left out` : '') : 'not tested (too few samples)') + ' · open triangles are non-detects at their limit' + (log ? ' · log scale' : '');
   el.appendChild(cap);
 }
 function trendMap(res, k){
@@ -632,12 +667,14 @@ function renderCmp(el){
       <span class="an-grow"></span><button class="btn small" id="cm-csv">Table CSV</button></div>
     <div id="cm-kw" class="an-sum"></div><div id="cm-cap"></div>
     <div id="cm-box" class="an-chart"></div>
+    <div id="cm-dunn"></div>
     <div id="cm-table"></div>
     <div class="an-ctl"><h5 style="margin:0">Relationship</h5> <select id="cm-x" class="selfield an-sel">${xOpts.map(o=>`<option value="${o[0]}" ${o[0] === st.x ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select> <span class="an-muted">against ${esc(pname(k))}</span></div>
     <div id="cm-sc" class="an-chart"></div>
     <details class="an-notes"><summary>About the comparison</summary>
       <p>With "one value per site", each site counts once: its median, with non-detects at their limit. When the middle value (or one of the two middle values) is a non-detect, the site median is that non-detect, not an average of a limit and a detection. That keeps heavily sampled wells from dominating.</p>
       <p>The <b>Kruskal-Wallis test</b> asks whether at least one group tends to have higher values than the others. It works on ranks, so it isn't thrown off by outliers or skew. Non-detects are re-censored at the highest limit among the groups (Helsel 2012): everything below it is one tie. When that limit is high, much of the data becomes ties and the test loses power; the line above says how many values that affected. Non-detects whose limit is above every detected value (often a unit error, such as µg/L entered as mg/L) are left out of the test, and the line says how many. When over half the values end up tied, the page suggests a cap on non-detect limits: the highest limit that leaves more than half the values ranked, so only non-detects with higher limits are left out. Using it is your choice; it keeps more information, and it pushes results upward because the dropped values were low.</p>
+      <p>When the groups differ, <b>Dunn's test</b> compares every pair on the same ranks, with Holm's adjustment for the number of pairs, and lists the pairs that differ (higher group first).</p>
       <p>Boxes show the 25th, 50th and 75th percentiles; whiskers reach the furthest value within 1.5 × the box height (in log units on a log scale), and points beyond are drawn singly. Values below the highest reporting limit (shaded) are uncertain. <b>Spearman's ρ</b> is a rank correlation, also with non-detects re-censored.</p>
     </details>`;
   const re = ()=>{ st.k = $('cm-p').value; st.g = $('cm-g').value; st.per = $('cm-per').value; st.log = $('cm-log').checked; st.minN = Math.max(1, +$('cm-n').value || 1); st.x = $('cm-x').value; renderCmp(el); };
@@ -652,6 +689,10 @@ function renderCmp(el){
   const kw = S.kruskal(shown.map(g=>byG.get(g).map(x=>({v:x.v, nd:x.nd}))), UI.cap[k]);
   $('cm-kw').innerHTML = (kw ? `Kruskal-Wallis: H = ${kw.H.toFixed(2)}, df = ${kw.df}, <b>p = ${fp(kw.p)}</b> → ${kw.p < 0.05 ? '<b>the groups differ</b> (α = 0.05)' : 'no significant difference between groups'}` + (kw.L != null ? ` · non-detects re-censored at ${fv(kw.L)} ${esc(unitOf(k))} (${kw.nCen.toLocaleString()} of ${kw.N.toLocaleString()} values tied below it${kw.nCen > kw.N/2 ? ' — over half, so the test has little to work with' : ''})` : '') + (kw.nDrop ? ` · <span class="an-warn">${kw.nDrop} non-detect${kw.nDrop > 1 ? 's' : ''} left out (limit above ${UI.cap[k] != null ? 'the cap or ' : ''}every detected value)</span>` : '') : 'Need at least two groups to test.') +
     ` · ${shown.length} groups` + (skipped ? ` (${skipped} with fewer than ${st.minN} ${st.per === 'site' ? 'sites' : 'samples'}${keys.length > 30 ? ' or past the first 30' : ''} left out)` : '');
+  const dn = shown.length >= 3 ? S.dunn(shown.map(g=>byG.get(g).map(x=>({v:x.v, nd:x.nd}))), UI.cap[k]) : [];
+  { const sig = dn.filter(d=>d.padj < 0.05).sort((a, b)=>a.padj - b.padj), pair = d=>d.ra > d.rb ? [shown[d.a], shown[d.b]] : [shown[d.b], shown[d.a]];
+    $('cm-dunn').innerHTML = dn.length ? `<div class="an-sum"><b>Which groups differ</b> (Dunn's test, Holm-adjusted, α = 0.05): ` + (sig.length ? sig.slice(0, 12).map(d=>{ const [hi, lo] = pair(d); return `${esc(hi)} &gt; ${esc(lo)} <span class="an-muted">(p = ${fp(d.padj)})</span>`; }).join(' · ') + (sig.length > 12 ? ` · and ${sig.length - 12} more in the CSV` : '') : 'no pair differs after adjustment' + (kw && kw.p < 0.05 ? ' (the overall test can detect a difference that no single pair shows)' : '')) + ` <button class="btn small" id="cm-dcsv">Pairs CSV</button></div>` : '';
+    if($('cm-dcsv')) $('cm-dcsv').onclick = ()=>csvOf('pairwise_dunn_' + k + '_by_' + st.g + '_' + fileStem() + '.csv', [['group_a', d=>shown[d.a]], ['group_b', d=>shown[d.b]], ['mean_rank_a', d=>d.ra], ['mean_rank_b', d=>d.rb], ['z', d=>d.z], ['p', d=>d.p], ['p_holm', d=>d.padj], ['higher', d=>pair(d)[0]]], dn); }
   $('cm-cap').innerHTML = capNote(k, kw && kw.nCen*2 > kw.N, items); bindCap($('cm-cap'), k, ()=>renderCmp(el));
   // box plot
   const el2 = $('cm-box');

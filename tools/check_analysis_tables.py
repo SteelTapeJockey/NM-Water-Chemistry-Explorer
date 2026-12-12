@@ -34,15 +34,22 @@ for par, fn in [('Arsenic', 'trends_arsenic.csv'), ('Nitrate', 'trends_nitrate.c
         if len(v) < 8: continue
         L = v[nd].max() if nd.any() else None
         cen = (nd | (v < L)) if L is not None else np.zeros(len(v), bool)
-        y = np.where(cen, -1e12, v); m = pmk.original_test(y)
-        slope = st.theilslopes(np.where(cen, L if L is not None else 0, v), t).slope if cen.sum()*2 <= len(v) else np.nan
-        ref[sid] = (len(ser), m.s, m.var_s, m.p, slope, cen.sum())
+        y = np.where(cen, -1e12, v); m = pmk.original_test(y); sv = np.where(cen, L if L is not None else 0, v)
+        # Hamed-Rao factor (pymannkendall, on the values with censored ones at the limit), applied to var(S) of the censored ranks
+        nns = max(1.0, pmk.hamed_rao_modification_test(sv).var_s/pmk.original_test(sv).var_s) if len(v) >= 4 and len(np.unique(sv)) > 1 else 1.0   # widens only; all equal: no correction
+        var = m.var_s*nns; z = (m.s - np.sign(m.s))/np.sqrt(var) if m.s else 0.0; pz = 2*st.norm.sf(abs(z))
+        ties = len(np.unique(y)) < len(y)
+        if abs(nns - 1) < 1e-12 and not ties and len(v) <= 60: pz = st.kendalltau(t, y, method='exact').pvalue
+        slope = st.theilslopes(sv, t).slope if cen.sum()*2 <= len(v) else np.nan
+        ref[sid] = (len(ser), m.s, var, pz, slope, cen.sum(), nns)
     close(par + ' sites tested', len(T), len(ref), 0)
     for _, r in T.iterrows():
         x = ref.get(r.site_id)
         if x is None: fails.append((par + ' site not in reference', r.site_id)); continue
         close(par + ' n ' + r.site_id, r.sample_dates, x[0], 0); close(par + ' S ' + r.site_id, r.mann_kendall_S, x[1], 0); close(par + ' var ' + r.site_id, r.var_S, x[2])
-        close(par + ' p ' + r.site_id, r.p_value, x[3], 1e-5); close(par + ' slope ' + r.site_id, r.sen_slope_per_year, x[4], 1e-6); close(par + ' censored ' + r.site_id, r.censored_after_recensoring, x[5], 0)
+        close(par + ' p ' + r.site_id, r.p_value, x[3], 1e-6); close(par + ' slope ' + r.site_id, r.sen_slope_per_year, x[4], 1e-6); close(par + ' censored ' + r.site_id, r.censored_after_recensoring, x[5], 0); close(par + ' inflation ' + r.site_id, r.variance_inflation_hamed_rao, x[6], 1e-9)
+    q = st.false_discovery_control(T.p_value.values, method='bh')
+    for (_, r), qq in zip(T.iterrows(), q): close(par + ' q ' + r.site_id, r.q_value_bh, qq, 1e-9)
 # ---- non-detects and standards (EPA)
 STD = {'Arsenic': .010, 'Uranium': .030, 'Nitrate': 10, 'Fluoride': 4.0, 'Total dissolved solids': 500, 'Sulfate': 250, 'Chloride': 250}
 N = pd.read_csv(os.path.join(D, 'nd.csv'))
@@ -123,5 +130,10 @@ for par, fn, grp in [('Arsenic', 'cmp_arsenic_depth.csv', lambda g: depth_class(
     h = st.kruskal(*[x.y.values for _, x in R.groupby('g')])
     close(par + ' KW H', Cc.kruskal_H.iloc[0], h.statistic, 1e-9); close(par + ' KW p', Cc.kruskal_p.iloc[0], h.pvalue, 1e-6)
     for _, r in Cc.iterrows(): close(par + ' n ' + str(r.iloc[0]), r.n, counts.get(r.iloc[0], -1), 0)
+    pf = os.path.join(D, fn.replace('cmp_', 'pairs_'))
+    if os.path.exists(pf):
+        import scikit_posthocs as sph
+        R2 = R.copy(); R2['g'] = R2.g.astype(str); adj = sph.posthoc_dunn(R2, val_col='y', group_col='g', p_adjust='holm')
+        for _, d in pd.read_csv(pf).iterrows(): close(par + ' dunn ' + str(d.group_a) + '/' + str(d.group_b), d.p_holm, adj.loc[str(d.group_a), str(d.group_b)], 1e-9)
 print(f'{checks} checks, {len(fails)} failed')
 for f in fails[:40]: print(f)

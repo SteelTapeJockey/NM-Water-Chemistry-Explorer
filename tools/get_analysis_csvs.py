@@ -27,7 +27,9 @@ async def main():
         await pg.select_option('#geo-l', '0'); await pg.wait_for_timeout(600); await pg.select_option('#geo-c', '0'); await pg.wait_for_timeout(800); await dl('#geo-csv', 'geo_all.csv')
         await pg.click('#an-views [data-av="cmp"]'); await pg.wait_for_timeout(500); await pg.select_option('#cm-p', 'arsenic'); await pg.select_option('#cm-g', 'depth'); await pg.select_option('#cm-per', 'site'); await pg.fill('#cm-n', '3'); await pg.dispatch_event('#cm-n', 'change'); await pg.wait_for_timeout(800)
         await dl('#cm-csv', 'cmp_arsenic_depth.csv')
+        if await pg.query_selector('#cm-dcsv'): await dl('#cm-dcsv', 'pairs_arsenic_depth.csv')
         await pg.select_option('#cm-p', 'chloride'); await pg.select_option('#cm-g', 'county'); await pg.wait_for_timeout(300); await pg.select_option('#cm-g', 'aq'); await pg.wait_for_timeout(800); await dl('#cm-csv', 'cmp_chloride_aq.csv')
+        if await pg.query_selector('#cm-dcsv'): await dl('#cm-dcsv', 'pairs_chloride_aq.csv')
         out = {'errors': errs, 'std': await pg.evaluate("WQ.state.std")}
         print(json.dumps(out)); await b.close()
 asyncio.run(main())

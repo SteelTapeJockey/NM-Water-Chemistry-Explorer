@@ -14,12 +14,8 @@
 const S = {};
 
 /* ---- distributions ---- */
-// complementary error function, Numerical Recipes erfcc: relative error < 1.2e-7 everywhere, so tail p-values stay accurate
-S.erfc = x => {
-  const z = Math.abs(x), t = 1/(1 + 0.5*z);
-  const r = t*Math.exp(-z*z - 1.26551223 + t*(1.00002368 + t*(0.37409196 + t*(0.09678418 + t*(-0.18628806 + t*(0.27886807 + t*(-1.13520398 + t*(1.48851587 + t*(-0.82215223 + t*0.17087277)))))))));
-  return x >= 0 ? r : 2 - r;
-};
+// complementary error function through the regularized incomplete gamma function: erfc(x) = Q(1/2, x²) for x >= 0 (full double precision)
+S.erfc = x => { const q = S.gammaQ(0.5, x*x); return x >= 0 ? q : 2 - q; };
 S.normP2 = z => Math.min(1, S.erfc(Math.abs(z)/Math.SQRT2));   // two-sided p for a standard normal z
 S.lgamma = x => {   // Lanczos, g=7
   const c = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
@@ -121,6 +117,68 @@ S.recensor = items => {
   return {y, s, c, L, nRe, nCen:c.filter(Boolean).length};
 };
 
+/* ---- multiple comparisons ---- */
+// Benjamini-Hochberg q-values (false discovery rate), same order as p
+S.bh = p => {
+  const m = p.length, ix = p.map((v, i)=>i).sort((a, b)=>p[a] - p[b]), q = new Array(m); let mn = 1;
+  for(let k=m - 1; k>=0; k--){ const i = ix[k]; mn = Math.min(mn, p[i]*m/(k + 1)); q[i] = Math.min(1, mn); }
+  return q;
+};
+// Holm step-down adjusted p-values, same order as p
+S.holm = p => {
+  const m = p.length, ix = p.map((v, i)=>i).sort((a, b)=>p[a] - p[b]), out = new Array(m); let mx = 0;
+  for(let k=0; k<m; k++){ const i = ix[k]; mx = Math.max(mx, Math.min(1, (m - k)*p[i])); out[i] = mx; }
+  return out;
+};
+// exact two-sided p for Mann-Kendall S with no ties (all orderings equally likely): distribution of inversion counts
+const exactCache = new Map();
+function invDist(n){
+  if(exactCache.has(n)) return exactCache.get(n);
+  let d = [1];
+  for(let m=2; m<=n; m++){
+    const K = m*(m - 1)/2, nd = new Array(K + 1).fill(0), pre = new Array(d.length + 1).fill(0);
+    for(let i=0; i<d.length; i++) pre[i+1] = pre[i] + d[i];
+    for(let k=0; k<=K; k++){ const lo = Math.max(0, k - (m - 1)), hi = Math.min(k, d.length - 1); nd[k] = hi >= lo ? (pre[hi+1] - pre[lo])/m : 0; }
+    d = nd;
+  }
+  exactCache.set(n, d); return d;
+}
+S.mkExactP = (sStat, n) => {
+  const d = invDist(n), n0 = n*(n - 1)/2, inv = (n0 - sStat)/2;   // S = n0 - 2*inversions
+  let le = 0, ge = 0; for(let k=0; k<d.length; k++){ if(k <= inv + 1e-9) ge += d[k]; if(k >= inv - 1e-9) le += d[k]; }   // P(S >= s), P(S <= s)
+  return Math.min(1, 2*Math.min(le, ge));
+};
+// Hamed and Rao (1998) variance correction for serial correlation, as in pymannkendall: detrend with the Sen slope over
+// the sample sequence, rank, and inflate var(S) by the significant lag autocorrelations of the ranks
+S.hamedRao = (x, alpha) => {
+  const n = x.length; if(n < 3) return 1;
+  const sl = []; for(let i=0; i<n - 1; i++) for(let j=i+1; j<n; j++) sl.push((x[j] - x[i])/(j - i));
+  const b = S.median(sl), I = S.ranks(x.map((v, i)=>v - (i + 1)*b)).r;
+  const mean = I.reduce((a, c)=>a + c, 0)/n, y = I.map(v=>v - mean);
+  let c0 = 0; for(const v of y) c0 += v*v; c0 /= n;
+  const zc = alpha === 0.01 ? 2.5758293 : alpha === 0.1 ? 1.6448536 : 1.959964, bound = zc/Math.sqrt(n);
+  let sni = 0;
+  for(let k=1; k<n; k++){ let ck = 0; for(let i=0; i<n - k; i++) ck += y[i]*y[i+k]; const r = c0 ? ck/n/c0 : 0; if(r > bound || r < -bound) sni += (n - k)*(n - k - 1)*(n - k - 2)*r; }
+  return 1 + 2/(n*(n - 1)*(n - 2))*sni;
+};
+// Dunn's test after Kruskal-Wallis (tie-corrected), on the same re-censored ranks; Holm-adjusted. Returns [{a, b, z, p, padj}]
+S.dunn = (groups, cap) => {
+  let mx = -Infinity; for(const x of groups) for(const it of x) if(!it.nd && it.v > mx) mx = it.v;
+  if(cap != null && isFinite(cap)) mx = mx === -Infinity ? cap : Math.min(mx, cap);
+  const g = groups.map(x=>mx === -Infinity ? x : x.filter(it=>!(it.nd && it.v > mx)));
+  const all = [].concat(...g), N = all.length; if(N < 3) return [];
+  const rk = S.ranks(S.recensor(all).y); let o = 0; const mr = [];
+  for(const x of g){ let sr = 0; for(let i=0; i<x.length; i++) sr += rk.r[o + i]; o += x.length; mr.push(x.length ? sr/x.length : null); }
+  const tie = rk.ties.reduce((a, t)=>a + t*t*t - t, 0), A = N*(N + 1)/12 - tie/(12*(N - 1)), out = [];
+  for(let i=0; i<g.length; i++) for(let j=i+1; j<g.length; j++){
+    if(!g[i].length || !g[j].length) continue;
+    const z = (mr[i] - mr[j])/Math.sqrt(A*(1/g[i].length + 1/g[j].length));
+    out.push({a:i, b:j, z, p:S.normP2(z), ra:mr[i], rb:mr[j]});
+  }
+  const adj = S.holm(out.map(r=>r.p)); out.forEach((r, k)=>{ r.padj = adj[k]; });
+  return out;
+};
+
 /* ---- Mann-Kendall and Sen ---- */
 // y: values in time order (ties allowed, -Infinity = censored tie); returns S, variance (tie-corrected), n
 function mkCore(y){
@@ -133,20 +191,26 @@ function mkCore(y){
 }
 const zOf = (s, v) => v <= 0 ? 0 : s > 0 ? (s - 1)/Math.sqrt(v) : s < 0 ? (s + 1)/Math.sqrt(v) : 0;
 // pts: [{t (decimal year), v, nd}], sorted by t, one value per time. Returns the Mann-Kendall test with Sen's slope.
-S.mannKendall = (pts0, alpha, cap) => {
-  alpha = alpha || 0.05;
+// opt.serial: Hamed-Rao correction when ranks are serially correlated; opt.exact: exact p when there are no ties and no correction (n <= 60)
+S.mannKendall = (pts0, alpha, cap, opt) => {
+  alpha = alpha || 0.05; opt = opt || {};
   const inf = S.informative(pts0, cap), pts = inf.items;
   const rc = S.recensor(pts), n = pts.length, t = pts.map(p=>p.t);
-  const k = mkCore(rc.y), z = zOf(k.S, k.V), p = S.normP2(z), n0 = n*(n - 1)/2;
+  const k = mkCore(rc.y), n0 = n*(n - 1)/2;
+  // the correction only ever widens the test: a factor below 1 (negative autocorrelation, which can even give a negative variance) is not used
+  const nns = opt.serial && n >= 4 ? Math.max(1, S.hamedRao(rc.s, alpha)) : 1, V = k.V*nns;
+  const z = zOf(k.S, V); let p = S.normP2(z), method = 'normal';
+  if(nns !== 1) method = 'normal, serial correction';
+  else if(opt.exact && k.tiePairs === 0 && n <= 60 && n >= 3){ p = S.mkExactP(k.S, n); method = 'exact'; }
   const tau = n0 > k.tiePairs ? k.S/Math.sqrt((n0 - k.tiePairs)*n0) : 0;
-  const out = {n, S:k.S, varS:k.V, z, p, tau, L:rc.L, nCen:rc.nCen, nRe:rc.nRe, nDrop:inf.dropped, slope:null, lo:null, hi:null, icpt:null};
+  const out = {n, S:k.S, varS:V, varS0:k.V, nns, z, p, method, tau, L:rc.L, nCen:rc.nCen, nRe:rc.nRe, nDrop:inf.dropped, slope:null, lo:null, hi:null, icpt:null};
   if(rc.nCen*2 <= n){
     const sl = [];
     for(let i=0; i<n - 1; i++) for(let j=i+1; j<n; j++){ const dt = t[j] - t[i]; if(dt > 0) sl.push((rc.s[j] - rc.s[i])/dt); }
     if(sl.length){
       const ss = S.sorted(sl), N = ss.length; out.slope = S.quantile(ss, 0.5);
       // confidence interval (Gilbert 1987): ranks (N - C)/2 and (N + C)/2 + 1, C = z(1-alpha/2) * sqrt(var S)
-      const zc = alpha === 0.05 ? 1.959964 : alpha === 0.1 ? 1.644854 : alpha === 0.01 ? 2.575829 : 1.959964, C = zc*Math.sqrt(k.V);
+      const zc = alpha === 0.05 ? 1.959964 : alpha === 0.1 ? 1.644854 : alpha === 0.01 ? 2.575829 : 1.959964, C = zc*Math.sqrt(V);
       const m1 = Math.round((N - C)/2), m2 = Math.round((N + C)/2) + 1;
       if(m1 >= 1 && m2 <= N){ out.lo = ss[m1 - 1]; out.hi = ss[m2 - 1]; }
       out.icpt = S.median(rc.s) - out.slope*S.median(t);   // line through (median t, median y), Conover
